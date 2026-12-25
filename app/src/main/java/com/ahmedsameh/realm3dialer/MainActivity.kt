@@ -101,11 +101,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_ROLE) {
-            val registerStatus = TelecomHelper.registerPhoneAccount(this)
             messageStatus.text = if (TelecomHelper.isDefaultDialer(this)) {
-                "تم تعيين التطبيق كتطبيق اتصال افتراضي. $registerStatus"
+                "تم تعيين التطبيق كتطبيق اتصال افتراضي."
             } else {
-                "لم يتم تعيين التطبيق كافتراضي بعد. $registerStatus"
+                "لم يتم تعيين التطبيق كافتراضي بعد."
             }
             refreshAll()
         }
@@ -188,7 +187,7 @@ class MainActivity : Activity() {
         }
         permissionsStatus.text = permissionSummary()
         proximityStatus.text = if (prefs.disableProximityScreenOff) {
-            "الحساس ملغي: الشاشة ستبقى شغالة أثناء المكالمة ولن يتم أخذ قفل الحساس."
+            "الحساس ملغي: الشاشة ستبقى شغالة أثناء المكالمة (FLAG_KEEP_SCREEN_ON في واجهة المكالمة) ولن يتم أخذ قفل الحساس."
         } else {
             "الحساس يعمل كالمعتاد: ستطفئ الشاشة أثناء المكالمة عند تقريب الجهاز من الأذن."
         }

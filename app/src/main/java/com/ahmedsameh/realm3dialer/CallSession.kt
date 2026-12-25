@@ -2,21 +2,20 @@ package com.ahmedsameh.realm3dialer
 
 import android.content.Context
 import android.telecom.Call
-import android.telecom.Connection
-import android.telecom.DisconnectCause
 
 /**
- * Holds the single live telecom [Call] plus its [Connection] counterpart for
- * this MVP. Memory-only: nothing here survives process death, and no call
- * data is persisted or uploaded.
+ * Holds the single live telecom [Call] for this MVP. Memory-only: nothing
+ * here survives process death, and no call data is persisted or uploaded.
+ *
+ * Known limitation (Instinct, Pachat seq 269): only one current call is
+ * tracked, so concurrent/waiting calls are not represented in the in-call
+ * UI. That must be addressed before real-world use or merge; it is not part
+ * of the call-path fix in this revision.
  */
 object CallSession {
     @Volatile
     var currentCall: Call? = null
         private set
-
-    @Volatile
-    var currentConnection: Connection? = null
 
     /** Invoked (possibly on a binder thread) whenever call state changes. */
     @Volatile
@@ -71,13 +70,6 @@ object CallSession {
         listener?.invoke()
     }
 
-    @Synchronized
-    fun attachConnection(connection: Connection?) {
-        currentConnection = connection
-        val call = currentCall ?: return
-        syncConnection(call.state)
-    }
-
     fun startRecording(): RecordingStatus? = recorder?.start()
 
     fun stopRecording(): RecordingStatus? = recorder?.stopIfRecording()
@@ -95,7 +87,6 @@ object CallSession {
 
     private fun handleState(call: Call, state: Int) {
         if (currentCall !== call) return
-        syncConnection(state)
         when (state) {
             Call.STATE_ACTIVE -> {
                 proximity?.applyForActiveCall(
@@ -107,27 +98,6 @@ object CallSession {
             else -> Unit
         }
         listener?.invoke()
-    }
-
-    private fun syncConnection(state: Int) {
-        val connection = currentConnection ?: return
-        try {
-            when (state) {
-                Call.STATE_ACTIVE -> connection.setActive()
-                Call.STATE_DIALING -> connection.setDialing()
-                Call.STATE_RINGING -> connection.setRinging()
-                Call.STATE_DISCONNECTED -> {
-                    connection.setDisconnected(
-                        DisconnectCause(DisconnectCause.REMOTE)
-                    )
-                    connection.destroy()
-                    if (currentConnection === connection) currentConnection = null
-                }
-                else -> Unit
-            }
-        } catch (_: RuntimeException) {
-            // Connection may already be in a terminal/intermediate state.
-        }
     }
 
     private fun maybeAutoStartRecording() {

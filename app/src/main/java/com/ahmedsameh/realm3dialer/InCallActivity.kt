@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.telecom.Call
 import android.telecom.VideoProfile
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
 
@@ -73,6 +74,16 @@ class InCallActivity : Activity() {
         super.onDestroy()
     }
 
+    /** FLAG_KEEP_SCREEN_ON only while the in-call UI is shown and the user
+     *  enabled "الشاشة تفضل شغالة أثناء المكالمة" (Pachat seq 274). */
+    private fun applyKeepScreenOn(prefs: DialPrefs) {
+        if (prefs.disableProximityScreenOff) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     private fun refresh() {
         val call = CallSession.currentCall
         if (call == null) {
@@ -90,8 +101,9 @@ class InCallActivity : Activity() {
         stateText.text = "$direction — ${stateName(call.state)}"
 
         val prefs = CallSession.prefs(this)
+        applyKeepScreenOn(prefs)
         proximityText.text = if (prefs.disableProximityScreenOff) {
-            "الحساس ملغي بأمرك: الشاشة تبقى شغالة ولم يتم أخذ قفل الحساس."
+            "الحساس ملغي بأمرك: الشاشة تبقى شغالة (FLAG_KEEP_SCREEN_ON في واجهة المكالمة) ولم يتم أخذ قفل الحساس."
         } else {
             "وضع الحساس المعتاد مفعّل: الشاشة قد تطفئ أثناء المكالمة."
         }

@@ -6,8 +6,8 @@ class DialerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CallSession.bind(this)
-        // Best-effort only; registration can require the default-dialer role
-        // on some builds, and MainActivity retries it from the role flow.
-        TelecomHelper.registerPhoneAccount(this)
+        // Deliberately no registerPhoneAccount() call and no ConnectionService:
+        // SIM calls use system-managed accounts via TelecomManager.placeCall()
+        // and surface through DialerInCallService (Pachat seq 267/273).
     }
 }

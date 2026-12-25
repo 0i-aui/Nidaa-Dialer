@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Realme3 Dialer</string>
-    <string name="phone_account_description">Experimental Realme 3 dialer — Android 10 MVP</string>
     <string name="incall_service_label">Realme3 Dialer in-call service</string>
-    <string name="connection_service_label">Realme3 Dialer connection service</string>
 </resources>
