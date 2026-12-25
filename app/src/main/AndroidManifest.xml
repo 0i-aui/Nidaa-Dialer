@@ -8,8 +8,9 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
-    <!-- Runtime-only, requested only when experimental recording is enabled. -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- No RECORD_AUDIO permission in this revision: recording is a
+         toggle/status placeholder only, per Pachat seq 262/263, until an
+         access path and consent/storage plan are decided. -->
     <!-- Only ever taken as PROXIMITY_SCREEN_OFF_WAKE_LOCK when the user has
          NOT disabled proximity screen-off; see ProximityController. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

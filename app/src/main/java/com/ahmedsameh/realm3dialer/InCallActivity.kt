@@ -101,11 +101,7 @@ class InCallActivity : Activity() {
             append(recording?.detail ?: "حالة التسجيل التجريبي غير متاحة.")
             recording?.filePath?.let { append("\nالمسار: $it") }
         }
-        recordingButton.text = if (CallSession.isRecording()) {
-            "إيقاف التسجيل التجريبي"
-        } else {
-            "تشغيل التسجيل التجريبي"
-        }
+        recordingButton.text = "حالة التسجيل (غير متاح في هذه النسخة)"
         answerButton.isEnabled = call.state == Call.STATE_RINGING
     }
 

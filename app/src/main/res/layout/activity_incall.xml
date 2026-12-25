@@ -53,7 +53,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="تشغيل التسجيل التجريبي" />
+        android:text="حالة التسجيل (غير متاح في هذه النسخة)" />
 
     <Button
         android:id="@+id/end_button"

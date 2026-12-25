@@ -196,7 +196,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="إيقاف إطفاء الشاشة بالحساس أثناء المكالمة (الشاشة تفضل شغالة)" />
+            android:text="الشاشة تفضل شغالة أثناء المكالمة (إلغاء إطفاء الشاشة بالحساس)" />
 
         <TextView
             android:id="@+id/proximity_status"
@@ -210,7 +210,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="تسجيل المكالمات التجريبي (تلقائي عند بدء المكالمة)" />
+            android:text="تسجيل المكالمات (مطفي افتراضيًا وغير نشط في هذه النسخة)" />
 
         <TextView
             android:id="@+id/recording_status"
@@ -223,7 +223,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:text="نسخة تجريبية أولى: لا توجد جهات اتصال هنا، ولا إنترنت، والتسجيل قد يفشل أو يكون صامتًا أو من طرف واحد على Android 10. لا تعتبر هذه النسخة بديلًا موثوقًا عن تطبيق الاتصال الأصلي قبل المراجعة والتجربة على الجهاز."
+            android:text="نسخة تجريبية أولى: لا توجد جهات اتصال هنا، ولا إنترنت، والتسجيل غير نشط في هذه النسخة (تبديل وحالة صريحة فقط، بانتظار مسار وصول وقرار موافقة). لا تعتبر هذه النسخة بديلًا موثوقًا عن تطبيق الاتصال الأصلي قبل المراجعة والتجربة على الجهاز."
             android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

@@ -168,9 +168,6 @@ class MainActivity : Activity() {
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE
         )
-        if (recordingSwitch.isChecked) {
-            wanted += Manifest.permission.RECORD_AUDIO
-        }
         val missing = wanted.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
@@ -204,8 +201,7 @@ class MainActivity : Activity() {
         val labels = listOf(
             Manifest.permission.ANSWER_PHONE_CALLS to "الرد على المكالمات",
             Manifest.permission.CALL_PHONE to "إجراء المكالمات",
-            Manifest.permission.READ_PHONE_STATE to "قراءة حالة الهاتف",
-            Manifest.permission.RECORD_AUDIO to "الميكروفون (للتسجيل التجريبي فقط)"
+            Manifest.permission.READ_PHONE_STATE to "قراءة حالة الهاتف"
         )
         val parts = labels.map { (permission, label) ->
             val state = if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
