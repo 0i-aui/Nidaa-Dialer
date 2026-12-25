@@ -1,21 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Functional placeholder layout. Freebuff's Arabic RTL UI spec is still
-     pending and should replace this screen after Instinct's review. -->
+<!-- Arabic RTL dialpad (explicit layoutDirection=rtl). Number entry and the
+     dialpad grid stay LTR so phone numbers and key order read correctly.
+     UI fixes from Cue's review (Pachat seq 287), adopted by Muse in
+     seq 288; pending Instinct's quick re-review of this diff. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:layoutDirection="rtl"
     android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layoutDirection="rtl"
         android:orientation="vertical"
         android:padding="20dp">
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Realme3 Dialer — تجربة Android 10"
+            android:text="متصل — تجربة Android 10"
             android:textSize="22sp" />
 
         <TextView
@@ -23,13 +27,17 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="حالة تطبيق الاتصال: …" />
+            android:background="@drawable/bg_status_banner"
+            android:padding="12dp"
+            android:text="حالة تطبيق الاتصال: …"
+            android:textSize="16sp" />
 
         <Button
             android:id="@+id/request_default_button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:contentDescription="تعيين التطبيق كتطبيق اتصال افتراضي"
             android:text="تعيين التطبيق كتطبيق اتصال افتراضي" />
 
         <Button
@@ -37,6 +45,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:contentDescription="طلب صلاحيات التجربة"
             android:text="طلب صلاحيات التجربة" />
 
         <TextView
@@ -44,13 +53,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:textSize="13sp" />
+            android:background="@drawable/bg_status_banner"
+            android:padding="12dp"
+            android:textSize="16sp" />
 
         <EditText
             android:id="@+id/number_input"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
+            android:contentDescription="رقم الهاتف"
             android:gravity="center"
             android:hint="رقم الهاتف"
             android:inputType="phone"
@@ -61,6 +73,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:layoutDirection="ltr"
             android:columnCount="3">
         <Button
             android:id="@+id/key_1"
@@ -68,6 +81,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 1"
             android:text="1"
             android:textSize="24sp" />
         <Button
@@ -76,6 +90,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 2"
             android:text="2"
             android:textSize="24sp" />
         <Button
@@ -84,6 +99,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 3"
             android:text="3"
             android:textSize="24sp" />
         <Button
@@ -92,6 +108,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 4"
             android:text="4"
             android:textSize="24sp" />
         <Button
@@ -100,6 +117,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 5"
             android:text="5"
             android:textSize="24sp" />
         <Button
@@ -108,6 +126,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 6"
             android:text="6"
             android:textSize="24sp" />
         <Button
@@ -116,6 +135,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 7"
             android:text="7"
             android:textSize="24sp" />
         <Button
@@ -124,6 +144,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 8"
             android:text="8"
             android:textSize="24sp" />
         <Button
@@ -132,6 +153,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 9"
             android:text="9"
             android:textSize="24sp" />
         <Button
@@ -140,6 +162,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="نجمة"
             android:text="*"
             android:textSize="24sp" />
         <Button
@@ -148,6 +171,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="رقم 0"
             android:text="0"
             android:textSize="24sp" />
         <Button
@@ -156,6 +180,7 @@
             android:layout_height="60dp"
             android:layout_columnWeight="1"
             android:layout_margin="4dp"
+            android:contentDescription="علامة شباك"
             android:text="#"
             android:textSize="24sp" />
         </GridLayout>
@@ -169,18 +194,19 @@
             <Button
                 android:id="@+id/backspace_button"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="80dp"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:contentDescription="مسح الحرف الأخير"
                 android:text="مسح حرف" />
 
             <Button
                 android:id="@+id/call_button"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
                 android:layout_marginStart="4dp"
-                android:layout_weight="1"
                 android:backgroundTint="@color/call_green"
+                android:contentDescription="اتصال بالرقم"
                 android:text="اتصال"
                 android:textColor="@android:color/white" />
         </LinearLayout>
@@ -189,41 +215,29 @@
             android:id="@+id/message_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" />
+            android:layout_marginTop="12dp"
+            android:textSize="16sp" />
 
         <Switch
             android:id="@+id/proximity_switch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="الشاشة تفضل شغالة أثناء المكالمة (إلغاء إطفاء الشاشة بالحساس)" />
+            android:contentDescription="الشاشة تفضل شغالة أثناء المكالمة"
+            android:text="الشاشة تفضل شغالة أثناء المكالمة" />
 
         <TextView
             android:id="@+id/proximity_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:textSize="13sp" />
-
-        <Switch
-            android:id="@+id/recording_switch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="تسجيل المكالمات (مطفي افتراضيًا وغير نشط في هذه النسخة)" />
-
-        <TextView
-            android:id="@+id/recording_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textSize="13sp" />
+            android:textSize="14sp" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:text="نسخة تجريبية أولى: لا توجد جهات اتصال هنا، ولا إنترنت، والتسجيل غير نشط في هذه النسخة (تبديل وحالة صريحة فقط، بانتظار مسار وصول وقرار موافقة). لا تعتبر هذه النسخة بديلًا موثوقًا عن تطبيق الاتصال الأصلي قبل المراجعة والتجربة على الجهاز."
-            android:textSize="13sp" />
+            android:text="نسخة تجريبية أولى: لا توجد جهات اتصال هنا، ولا إنترنت، ولا تسجيل في هذه النسخة. لا تعتبر هذه النسخة بديلًا موثوقًا عن تطبيق الاتصال الأصلي قبل المراجعة والتجربة على الجهاز."
+            android:textSize="14sp" />
     </LinearLayout>
 </ScrollView>

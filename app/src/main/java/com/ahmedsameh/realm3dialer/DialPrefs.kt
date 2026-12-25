@@ -20,7 +20,11 @@ class DialPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_DISABLE_PROXIMITY, value).apply()
         }
 
-    /** Experimental call recording. Off by default; never assumed to work. */
+    /**
+     * Legacy experimental-recording preference. Recording has no UI and
+     * no code in this revision (Pachat seq 288); MainActivity clears this
+     * on launch and nothing reads it to start a recording.
+     */
     var experimentalRecordingEnabled: Boolean
         get() = prefs.getBoolean(KEY_RECORDING, false)
         set(value) {

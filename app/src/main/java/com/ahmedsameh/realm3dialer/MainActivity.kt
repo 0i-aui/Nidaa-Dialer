@@ -13,9 +13,9 @@ import android.widget.Switch
 import android.widget.TextView
 
 /**
- * Dialpad + MVP settings. This is a functional placeholder layout: the
- * Arabic RTL UI spec from Freebuff is still pending and will replace these
- * view-based screens after Instinct's review.
+ * Dialpad + MVP settings: explicit Arabic RTL screens after Cue's UI
+ * review (Pachat seq 287) and Muse's seq 288 batch, pending Instinct's
+ * quick re-review of that diff. No recording UI exists in this revision.
  */
 class MainActivity : Activity() {
 
@@ -23,11 +23,9 @@ class MainActivity : Activity() {
     private lateinit var numberInput: EditText
     private lateinit var defaultDialerStatus: TextView
     private lateinit var permissionsStatus: TextView
-    private lateinit var recordingStatus: TextView
     private lateinit var proximityStatus: TextView
     private lateinit var messageStatus: TextView
     private lateinit var proximitySwitch: Switch
-    private lateinit var recordingSwitch: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,11 +36,9 @@ class MainActivity : Activity() {
         numberInput = findViewById(R.id.number_input)
         defaultDialerStatus = findViewById(R.id.default_dialer_status)
         permissionsStatus = findViewById(R.id.permissions_status)
-        recordingStatus = findViewById(R.id.recording_status)
         proximityStatus = findViewById(R.id.proximity_status)
         messageStatus = findViewById(R.id.message_status)
         proximitySwitch = findViewById(R.id.proximity_switch)
-        recordingSwitch = findViewById(R.id.recording_switch)
 
         val dialKeys = listOf(
             R.id.key_1 to "1", R.id.key_2 to "2", R.id.key_3 to "3",
@@ -77,13 +73,10 @@ class MainActivity : Activity() {
             CallSession.applyProximityForCurrentCall(this)
             refreshAll()
         }
-        recordingSwitch.setOnCheckedChangeListener { _, checked ->
-            prefs.experimentalRecordingEnabled = checked
-            refreshAll()
-        }
-
         proximitySwitch.isChecked = prefs.disableProximityScreenOff
-        recordingSwitch.isChecked = prefs.experimentalRecordingEnabled
+        // Recording has no UI and no code in this revision (Pachat seq 288):
+        // clear any legacy toggle-on preference so nothing can auto-start it.
+        prefs.experimentalRecordingEnabled = false
 
         // ACTION_DIAL / tel: intents prefill the pad instead of calling directly.
         intent?.data?.schemeSpecificPart?.let { incoming ->
@@ -187,13 +180,10 @@ class MainActivity : Activity() {
         }
         permissionsStatus.text = permissionSummary()
         proximityStatus.text = if (prefs.disableProximityScreenOff) {
-            "الحساس ملغي: الشاشة ستبقى شغالة أثناء المكالمة (FLAG_KEEP_SCREEN_ON في واجهة المكالمة) ولن يتم أخذ قفل الحساس."
+            "الشاشة تفضل شغالة أثناء المكالمة: تُفعَّل FLAG_KEEP_SCREEN_ON في واجهة المكالمة فقط، ولن يتم أخذ قفل الحساس."
         } else {
-            "الحساس يعمل كالمعتاد: ستطفئ الشاشة أثناء المكالمة عند تقريب الجهاز من الأذن."
+            "الشاشة تطفئ كالمعتاد أثناء المكالمة عند تقريب الجهاز من الأذن."
         }
-        val recording = CallSession.recorderStatus()
-        recordingStatus.text = recording?.detail
-            ?: "حالة التسجيل التجريبي: غير مهيأ بعد."
     }
 
     private fun permissionSummary(): String {

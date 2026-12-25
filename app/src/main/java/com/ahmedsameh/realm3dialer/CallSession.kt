@@ -92,7 +92,8 @@ object CallSession {
                 proximity?.applyForActiveCall(
                     prefs?.disableProximityScreenOff == true
                 )
-                maybeAutoStartRecording()
+                // No recording auto-start: recording has no UI/code in this
+                // revision (Pachat seq 288), so nothing starts it here.
             }
             Call.STATE_DISCONNECTED -> cleanupCall()
             else -> Unit
@@ -100,12 +101,6 @@ object CallSession {
         listener?.invoke()
     }
 
-    private fun maybeAutoStartRecording() {
-        val activePrefs = prefs ?: return
-        if (activePrefs.experimentalRecordingEnabled) {
-            recorder?.start()
-        }
-    }
 
     private fun cleanupCall() {
         recorder?.stopIfRecording()
