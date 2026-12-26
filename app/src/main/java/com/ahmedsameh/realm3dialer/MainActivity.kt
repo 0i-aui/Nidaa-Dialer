@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -74,6 +76,11 @@ class MainActivity : Activity() {
     private lateinit var contactsList: ListView
     private lateinit var contactsEmpty: TextView
     private lateinit var contactsSearch: EditText
+    private lateinit var contactDetailAvatar: TextView
+    private lateinit var contactDetailPhoto: ImageView
+    private lateinit var contactDetailName: TextView
+    private lateinit var contactDetailNumber: TextView
+    private var contactDetailRow: ContactRow? = null
 
     private var sims: List<SimAccount> = emptyList()
     private var selectedSim: SimAccount? = null
@@ -158,6 +165,7 @@ class MainActivity : Activity() {
         panels[TAB_RECENTS] = buildRecentsPanel()
         panels[TAB_CONTACTS] = buildContactsPanel()
         panels[TAB_MORE] = buildMorePanel()
+        panels[TAB_CONTACT_DETAIL] = buildContactDetailPanel()
         panels.values.forEach { panel ->
             panel.visibility = View.GONE
             content.addView(
@@ -223,7 +231,8 @@ class MainActivity : Activity() {
             panel.visibility = if (key == tab) View.VISIBLE else View.GONE
         }
         tabButtons.forEach { (key, button) ->
-            val active = key == tab
+            val active = key == tab ||
+                (tab == TAB_CONTACT_DETAIL && key == TAB_CONTACTS)
             button.setTextColor(
                 color(if (active) R.color.accent else R.color.on_surface_variant)
             )
@@ -237,6 +246,7 @@ class MainActivity : Activity() {
             TAB_RECENTS -> "الأخيرة"
             TAB_CONTACTS -> "جهات الاتصال"
             TAB_MORE -> "المزيد"
+            TAB_CONTACT_DETAIL -> "جهة الاتصال"
             else -> "الهاتف"
         }
         when (tab) {
@@ -967,14 +977,148 @@ class MainActivity : Activity() {
                     .apply { marginStart = dp(12) }
             )
             cardView.addView(line)
-            cardView.setOnClickListener {
-                numberInput.setText(NumberSanitizer.sanitize(row.number))
-                numberInput.setSelection(numberInput.text.length)
-                showTab(TAB_DIALPAD)
-            }
+            cardView.setOnClickListener { showContactDetail(row) }
             cardView.contentDescription = "${row.name}، ${row.number}"
             return listCardWrapper(cardView)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Contact detail: tapping a contact opens its own page with its
+    // information and actions, not the dialpad (Ahmed, seq 460).
+    // ------------------------------------------------------------------
+
+    private fun buildContactDetailPanel(): View {
+        val scroll = ScrollView(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isFillViewport = true
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(8), dp(20), dp(20))
+        }
+        scroll.addView(column)
+        val back = Button(this).apply {
+            text = "رجوع لجهات الاتصال"
+            textSize = 15f
+            isAllCaps = false
+            background = rounded(color(R.color.surface_variant), 24)
+            setTextColor(color(R.color.on_surface))
+            contentDescription = "رجوع لجهات الاتصال"
+            setOnClickListener { showTab(TAB_CONTACTS) }
+        }
+        column.addView(
+            back,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
+            ).apply { gravity = Gravity.START }
+        )
+        val avatarBox = FrameLayout(this)
+        contactDetailAvatar = TextView(this).apply {
+            textSize = 40f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.on_call_action))
+            background = rounded(color(R.color.accent), 48)
+        }
+        contactDetailPhoto = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            background = rounded(color(R.color.surface_variant), 48)
+            clipToOutline = true
+            contentDescription = "صورة جهة الاتصال"
+        }
+        avatarBox.addView(
+            contactDetailAvatar,
+            FrameLayout.LayoutParams(dp(96), dp(96))
+        )
+        avatarBox.addView(
+            contactDetailPhoto,
+            FrameLayout.LayoutParams(dp(96), dp(96))
+        )
+        column.addView(
+            avatarBox,
+            LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(24)
+            }
+        )
+        contactDetailName = bodyText("").apply {
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }
+        column.addView(
+            contactDetailName,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        )
+        val infoCard = card()
+        infoCard.addView(bodyText("رقم الهاتف").apply {
+            textSize = 13f
+            setTextColor(color(R.color.on_surface_variant))
+        })
+        contactDetailNumber = bodyText("").apply {
+            textSize = 20f
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        infoCard.addView(contactDetailNumber)
+        column.addView(infoCard)
+        val callButton = Button(this).apply {
+            text = "اتصال"
+            textSize = 18f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(color(R.color.call_green), 36)
+            setTextColor(color(R.color.on_call_action))
+            contentDescription = "اتصال بجهة الاتصال"
+            setOnClickListener {
+                val row = contactDetailRow ?: return@setOnClickListener
+                val sanitized = NumberSanitizer.sanitize(row.number)
+                messageStatus.text =
+                    TelecomHelper.placeCall(this@MainActivity, sanitized, selectedSim)
+            }
+        }
+        column.addView(
+            callButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)
+            ).apply { topMargin = dp(12) }
+        )
+        column.addView(actionButton("فتح الرقم في لوحة المفاتيح") {
+            val row = contactDetailRow ?: return@actionButton
+            numberInput.setText(NumberSanitizer.sanitize(row.number))
+            numberInput.setSelection(numberInput.text.length)
+            showTab(TAB_DIALPAD)
+        })
+        column.addView(actionButton("نسخ الرقم") {
+            val row = contactDetailRow ?: return@actionButton
+            val clipboard = getSystemService(ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(ClipData.newPlainText("رقم الهاتف", row.number))
+            messageStatus.text = "اتنسخ الرقم."
+        })
+        return scroll
+    }
+
+    private fun showContactDetail(row: ContactRow) {
+        contactDetailRow = row
+        contactDetailName.text = row.name
+        contactDetailNumber.text = row.number
+        contactDetailAvatar.text = row.name.trim().take(1).uppercase()
+        if (row.photoUri != null) {
+            contactDetailPhoto.setImageURI(row.photoUri)
+        }
+        val hasPhoto = row.photoUri != null && contactDetailPhoto.drawable != null
+        contactDetailPhoto.visibility = if (hasPhoto) View.VISIBLE else View.GONE
+        contactDetailAvatar.visibility = if (hasPhoto) View.GONE else View.VISIBLE
+        showTab(TAB_CONTACT_DETAIL)
     }
 
     // ------------------------------------------------------------------
@@ -1298,6 +1442,7 @@ class MainActivity : Activity() {
         const val TAB_RECENTS = 1
         const val TAB_CONTACTS = 2
         const val TAB_MORE = 3
+        const val TAB_CONTACT_DETAIL = 4
         const val REQUEST_ROLE = 4201
         const val REQUEST_PERMISSIONS = 4202
         const val REQUEST_ROLE_FALLBACK = 4203
