@@ -33,9 +33,21 @@ class DialPrefs(context: Context) {
             prefs.edit().putString(KEY_SELECTED_SIM, value).apply()
         }
 
+    /**
+     * When true, recording starts automatically once a call becomes active
+     * (only if RECORD_AUDIO is already granted, always with a visible
+     * in-call indicator). Off by default.
+     */
+    var autoRecordCalls: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_RECORD, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_RECORD, value).apply()
+        }
+
     private companion object {
         const val PREFS_NAME = "dialer_prefs"
         const val KEY_DISABLE_PROXIMITY = "disable_proximity_screen_off"
         const val KEY_SELECTED_SIM = "selected_sim_key"
+        const val KEY_AUTO_RECORD = "auto_record_calls"
     }
 }

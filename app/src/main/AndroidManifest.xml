@@ -19,9 +19,9 @@
     <!-- Call notification. Not a runtime permission at targetSdk 29; declared
          so newer systems treat the call notification correctly. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- No RECORD_AUDIO and no recording anywhere in this app: any future
-         recording must be visible, with both parties' knowledge and
-         consent, as a separate step (Pachat seq 288-290). -->
+    <!-- Recording is strictly user-initiated or opt-in, with a visible
+         in-call indicator and timer; requested at runtime only when used. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Only ever taken as PROXIMITY_SCREEN_OFF_WAKE_LOCK when the
          keep-screen-on toggle is off; see ProximityController. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

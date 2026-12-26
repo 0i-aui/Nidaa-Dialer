@@ -103,6 +103,17 @@ object CallSession {
                     if (state == Call.STATE_DISCONNECTED) {
                         proximity?.release()
                     }
+                    if (state == Call.STATE_ACTIVE &&
+                        prefs?.autoRecordCalls == true &&
+                        !CallRecorder.isRecording
+                    ) {
+                        appContext?.let { ctx ->
+                            CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)
+                        }
+                    }
+                    if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
+                        if (CallRecorder.isRecording) CallRecorder.stop()
+                    }
                     applyProximityLocked()
                     notifyChangedLocked()
                 }
@@ -125,6 +136,7 @@ object CallSession {
         calls.remove(call)
         if (calls.isEmpty()) {
             proximity?.release()
+            if (CallRecorder.isRecording) CallRecorder.stop()
             audioState = null
         }
         notifyChangedLocked()
@@ -167,6 +179,34 @@ object CallSession {
             }
         } catch (_: RuntimeException) {
         }
+    }
+
+    @Synchronized
+    fun swapCalls() {
+        val held = calls.firstOrNull { it.state == Call.STATE_HOLDING }
+        val active = calls.firstOrNull { it.state == Call.STATE_ACTIVE }
+        try {
+            if (held != null) {
+                held.unhold()
+            } else if (active != null) {
+                active.hold()
+            }
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Synchronized
+    fun toggleRecording(context: Context): Boolean {
+        bind(context)
+        if (CallRecorder.isRecording) {
+            CallRecorder.stop()
+            notifyChangedLocked()
+            return false
+        }
+        val number = pickCurrentLocked()?.details?.handle?.schemeSpecificPart
+        val started = CallRecorder.start(context, number)
+        notifyChangedLocked()
+        return started
     }
 
     fun setMuted(muted: Boolean) {

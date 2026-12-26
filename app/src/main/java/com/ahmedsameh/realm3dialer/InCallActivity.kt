@@ -1,13 +1,16 @@
 package com.ahmedsameh.realm3dialer
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,9 +29,9 @@ import android.widget.TextView
 
 /**
  * In-call screen, One UI-spirited (seq 363/390): avatar/initial, name or
- * number, SIM in use, state and timer, a control grid (mute, keypad,
- * speaker, Bluetooth, hold), swipe to answer/reject on incoming calls
- * with accessible buttons kept, and no answer button on outgoing calls.
+ * number, SIM in use, state and timer, a 2x3 control grid (mute, keypad,
+ * speaker, record, hold, Bluetooth), swipe to answer/reject on incoming
+ * calls with accessible buttons kept, and no answer button on outgoing calls.
  * Framework Views only, so it stays light on Realme 3 / API 29.
  */
 class InCallActivity : Activity() {
@@ -40,6 +43,7 @@ class InCallActivity : Activity() {
     private lateinit var numberText: TextView
     private lateinit var stateText: TextView
     private lateinit var durationText: TextView
+    private lateinit var recordingStatusText: TextView
     private lateinit var secondCallText: TextView
     private lateinit var swipeView: SwipeToAnswerView
     private lateinit var answerButton: Button
@@ -51,12 +55,15 @@ class InCallActivity : Activity() {
     private lateinit var bluetoothButton: Button
     private lateinit var holdButton: Button
     private lateinit var keypadButton: Button
+    private lateinit var recordButton: Button
 
     private var dtmfVisible = false
     private var lastStateText: String? = null
     private var dtmfWasVisible = false
     private var identityNumber: String? = null
     private var identity: CallerIdentity = CallerIdentity(null, null)
+    private var lastPhotoUri: Uri? = null
+    private var hasAttemptedPhoto = false
 
     private val timerHandler = Handler(Looper.getMainLooper())
     private val timerRunnable = object : Runnable {
@@ -220,13 +227,25 @@ class InCallActivity : Activity() {
         }
         root.addView(durationText, topMarginParams(2))
 
+        recordingStatusText = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.call_red))
+            visibility = View.GONE
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        root.addView(recordingStatusText, topMarginParams(6))
+
         secondCallText = TextView(this).apply {
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(color(R.color.accent))
             visibility = View.GONE
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { CallSession.swapCalls() }
         }
-        root.addView(secondCallText, topMarginParams(10))
+        root.addView(secondCallText, topMarginParams(8))
 
         root.addView(
             View(this),
@@ -238,7 +257,7 @@ class InCallActivity : Activity() {
         root.addView(dtmfPanel)
 
         controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
         }
@@ -260,6 +279,9 @@ class InCallActivity : Activity() {
                 }
             )
         }
+        recordButton = controlButton("تسجيل") {
+            onRecordTapped()
+        }
         bluetoothButton = controlButton("بلوتوث") {
             val route = CallSession.audioState?.route
             CallSession.setAudioRoute(
@@ -273,22 +295,37 @@ class InCallActivity : Activity() {
         holdButton = controlButton("انتظار") {
             CallSession.toggleHold()
         }
-        listOf(muteButton, keypadButton, speakerButton, bluetoothButton, holdButton)
-            .forEach { button ->
-                controlsRow.addView(
+        fun addControlRow(buttons: List<Button>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER
+            }
+            buttons.forEach { button ->
+                row.addView(
                     button,
-                    LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+                    LinearLayout.LayoutParams(0, dp(58), 1f).apply {
                         marginStart = dp(4)
                         marginEnd = dp(4)
                     }
                 )
             }
+            controlsRow.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            )
+        }
+        addControlRow(listOf(muteButton, keypadButton, speakerButton))
+        addControlRow(listOf(recordButton, holdButton, bluetoothButton))
         root.addView(
             controlsRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
+            ).apply { bottomMargin = dp(10) }
         )
 
         swipeView = SwipeToAnswerView(this).apply {
@@ -466,7 +503,12 @@ class InCallActivity : Activity() {
             if (numberText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
 
         val photo = if (keyguardLocked) null else identity.photoUri
-        if (photo != null) {
+        if (photo != lastPhotoUri) {
+            lastPhotoUri = photo
+            hasAttemptedPhoto = false
+        }
+        if (photo != null && !hasAttemptedPhoto) {
+            hasAttemptedPhoto = true
             avatarImage.setImageURI(photo)
         }
         if (photo != null && avatarImage.drawable != null) {
@@ -522,11 +564,12 @@ class InCallActivity : Activity() {
             secondCallText.text = if (keyguardLocked) {
                 "مكالمة أخرى (${others.size})"
             } else {
-                others.joinToString("، ") { other ->
+                val summary = others.joinToString("، ") { other ->
                     val otherNumber = other.details?.handle?.schemeSpecificPart
                         ?: "رقم مخفي"
                     "$otherNumber (${stateName(other.state)})"
                 }
+                "$summary • اضغط للتبديل"
             }
         }
 
@@ -586,8 +629,51 @@ class InCallActivity : Activity() {
             if (call.state == Call.STATE_HOLDING) "استئناف" else "انتظار"
         setToggle(keypadButton, dtmfVisible, "لوحة الأرقام")
 
+        val canRecord = call.state == Call.STATE_ACTIVE || call.state == Call.STATE_HOLDING
+        recordButton.isEnabled = canRecord
+        recordButton.alpha = if (canRecord) 1f else 0.45f
+        val recording = CallRecorder.isRecording
+        recordButton.text = if (recording) "إيقاف التسجيل" else "تسجيل"
+        setToggle(recordButton, recording, "تسجيل المكالمة")
+        if (recording) {
+            recordButton.setTextColor(color(R.color.call_red))
+        } else {
+            recordButton.setTextColor(color(R.color.on_surface))
+        }
+
         applyKeepScreenOn()
         updateDuration(call)
+    }
+
+    private fun onRecordTapped() {
+        if (CallRecorder.isRecording) {
+            CallSession.toggleRecording(this)
+            refresh()
+            return
+        }
+        if (!CallRecorder.hasPermission(this)) {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQUEST_RECORD_AUDIO
+            )
+            return
+        }
+        CallSession.toggleRecording(this)
+        refresh()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                CallSession.toggleRecording(this)
+            }
+            refresh()
+        }
     }
 
     private fun setToggle(button: Button, active: Boolean, label: String) {
@@ -618,6 +704,21 @@ class InCallActivity : Activity() {
 
     private fun updateDuration(call: Call) {
         if (!::durationText.isInitialized) return
+        if (::recordingStatusText.isInitialized) {
+            if (CallRecorder.isRecording) {
+                val recTime = CallDuration.format(CallRecorder.elapsedMillis())
+                val src = CallRecorder.activeSourceLabel?.let { " ($it)" } ?: ""
+                recordingStatusText.text = "● جاري التسجيل • $recTime$src"
+                recordingStatusText.setTextColor(color(R.color.call_red))
+                recordingStatusText.visibility = View.VISIBLE
+            } else if (!CallRecorder.lastError.isNullOrEmpty()) {
+                recordingStatusText.text = CallRecorder.lastError
+                recordingStatusText.setTextColor(color(R.color.on_surface_variant))
+                recordingStatusText.visibility = View.VISIBLE
+            } else {
+                recordingStatusText.visibility = View.GONE
+            }
+        }
         val connectTime = call.details?.connectTimeMillis ?: 0L
         // Timer appears only once connected (Cue spec, seq 390).
         if (connectTime <= 0L || call.state == Call.STATE_RINGING) {
@@ -630,6 +731,10 @@ class InCallActivity : Activity() {
             SystemClock.elapsedRealtime()
         )
         durationText.text = CallDuration.format(elapsed)
+    }
+
+    private companion object {
+        const val REQUEST_RECORD_AUDIO = 4301
     }
 
     private fun stateName(state: Int): String = when (state) {

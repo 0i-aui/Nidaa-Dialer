@@ -145,7 +145,8 @@ object CallNotification {
             call.state == Call.STATE_HOLDING -> "المكالمة في الانتظار"
             else -> "مكالمة جارية"
         }
-        val text = if (simLabel != null) "$stateLine • $simLabel" else stateLine
+        val recSuffix = if (CallRecorder.isRecording) " • جاري التسجيل" else ""
+        val text = (if (simLabel != null) "$stateLine • $simLabel" else stateLine) + recSuffix
 
         // Lock-screen-safe version: no name, no number, ever.
         val publicVersion = Notification.Builder(context, CHANNEL_ID)

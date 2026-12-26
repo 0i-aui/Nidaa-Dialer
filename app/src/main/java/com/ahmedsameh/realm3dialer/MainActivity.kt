@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -46,9 +47,9 @@ import java.util.Locale
 /**
  * One UI-spirited dialer shell (Ahmed, seq 363; Cue spec, seq 390):
  * big collapsing title, bottom tabs — لوحة المفاتيح / الأخيرة / جهات
- * الاتصال — rounded cards, green call button, Arabic RTL with numbers
- * kept LTR, light/dark following the system. Original styling in that
- * spirit; no Samsung assets.
+ * الاتصال / المزيد — rounded cards, green call button, Arabic RTL with
+ * numbers kept LTR, light/dark following the system. Original styling in
+ * that spirit; no Samsung assets.
  *
  * Built with framework Views only: light on the Realme 3 / API 29 target
  * and no extra dependencies. Diagnostics live in a collapsible card so
@@ -69,6 +70,8 @@ class MainActivity : Activity() {
     private lateinit var messageStatus: TextView
     private lateinit var diagnosticsText: TextView
     private lateinit var proximitySwitch: Switch
+    private lateinit var autoRecordSwitch: Switch
+    private lateinit var recordingsContainer: LinearLayout
 
     private val panels = mutableMapOf<Int, View>()
     private val tabButtons = mutableMapOf<Int, Button>()
@@ -92,6 +95,9 @@ class MainActivity : Activity() {
     private var simPromptedForGoneKey: String? = null
     private var allContacts: List<ContactRow> = emptyList()
     private var contactsLoading = false
+    private var mediaPlayer: MediaPlayer? = null
+    private var playingPath: String? = null
+    private val recentDateFormat = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
 
     data class RecentRow(
         val name: String?,
@@ -126,6 +132,21 @@ class MainActivity : Activity() {
         refreshSims()
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
+        if (activeTab == TAB_MORE) refreshRecordings()
+    }
+
+    override fun onDestroy() {
+        stopPlayback()
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (activeTab) {
+            TAB_CONTACT_DETAIL -> showTab(TAB_CONTACTS)
+            TAB_RECENTS, TAB_CONTACTS, TAB_MORE -> showTab(TAB_DIALPAD)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     private fun handleDialIntent(intent: Intent?) {
@@ -270,6 +291,7 @@ class MainActivity : Activity() {
         when (tab) {
             TAB_RECENTS -> loadRecents()
             TAB_CONTACTS -> loadContacts()
+            TAB_MORE -> refreshRecordings()
         }
     }
 
@@ -351,6 +373,7 @@ class MainActivity : Activity() {
             textSize = 30f
             gravity = Gravity.CENTER
             inputType = android.text.InputType.TYPE_CLASS_PHONE
+            showSoftInputOnFocus = false
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             textDirection = View.TEXT_DIRECTION_LTR
             background = null
@@ -573,12 +596,49 @@ class MainActivity : Activity() {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
         })
+        autoRecordSwitch = Switch(this).apply {
+            text = "تسجيل المكالمات تلقائيًا عند الرد"
+            textSize = 16f
+            setTextColor(color(R.color.on_surface))
+            isChecked = prefs.autoRecordCalls
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && !CallRecorder.hasPermission(this@MainActivity)) {
+                    isChecked = false
+                    requestPermissions(
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQUEST_RECORD_AUDIO
+                    )
+                    return@setOnCheckedChangeListener
+                }
+                prefs.autoRecordCalls = checked
+            }
+        }
+        recorderCard.addView(autoRecordSwitch.apply {
+            setPadding(0, dp(8), 0, dp(4))
+        })
         recorderCard.addView(bodyText(
-            "مفيش مسجل صوت في النسخة دي. أي تسجيل مستقبلي هيكون ظاهرًا " +
-                "وبعلم الطرفين وموافقتهما وبمؤشر واضح أثناء المكالمة، " +
-                "كخطوة منفصلة بعد ما الأساسيات تستقر."
-        ).apply { setPadding(0, dp(6), 0, 0) })
+            "التسجيل يظهر بمؤشر واضح أثناء المكالمة ويُحفظ محليًا على الجهاز فقط. " +
+                "على Android 10 بدون صلاحيات النظام قد يلتقط التسجيل صوت الميكروفون أو " +
+                "الطرفين عند تفعيل مكبر الصوت."
+        ).apply {
+            textSize = 13f
+            setTextColor(color(R.color.on_surface_variant))
+            setPadding(0, dp(4), 0, 0)
+        })
         column.addView(recorderCard)
+
+        val recordingsCard = card()
+        recordingsCard.addView(bodyText("التسجيلات المحفوظة").apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        recordingsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        recordingsCard.addView(recordingsContainer)
+        column.addView(recordingsCard)
+
         val aboutCard = card()
         aboutCard.addView(bodyText("عن «متصل»").apply {
             textSize = 17f
@@ -591,6 +651,135 @@ class MainActivity : Activity() {
         ).apply { setPadding(0, dp(6), 0, 0) })
         column.addView(aboutCard)
         return scroll
+    }
+
+    private fun refreshRecordings() {
+        if (!::recordingsContainer.isInitialized) return
+        recordingsContainer.removeAllViews()
+        val items = CallRecorder.listRecordings(this)
+        if (items.isEmpty()) {
+            recordingsContainer.addView(bodyText("لا توجد تسجيلات محفوظة بعد.").apply {
+                textSize = 14f
+                setTextColor(color(R.color.on_surface_variant))
+                setPadding(0, dp(8), 0, 0)
+            })
+            return
+        }
+        items.take(30).forEach { rec ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                setPadding(0, dp(10), 0, dp(6))
+            }
+            val whenText = recentDateFormat.format(Date(rec.lastModifiedMillis))
+            val sizeText = CallRecorder.formatFileSize(rec.sizeBytes)
+            row.addView(bodyText(rec.name).apply {
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            })
+            row.addView(bodyText("$whenText • $sizeText").apply {
+                textSize = 13f
+                setTextColor(color(R.color.on_surface_variant))
+            })
+            val buttons = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+            val isPlaying = playingPath == rec.file.absolutePath
+            val playBtn = Button(this).apply {
+                text = if (isPlaying) "إيقاف" else "تشغيل"
+                textSize = 14f
+                isAllCaps = false
+                background = UiMotion.rippleBackground(
+                    this@MainActivity, color(R.color.accent_container), 20,
+                    color(R.color.accent)
+                )
+                setTextColor(color(R.color.on_surface))
+                UiMotion.pressFeedback(this)
+                setOnClickListener { togglePlayback(rec.file.absolutePath) }
+            }
+            val deleteBtn = Button(this).apply {
+                text = "حذف"
+                textSize = 14f
+                isAllCaps = false
+                background = UiMotion.rippleBackground(
+                    this@MainActivity, color(R.color.surface), 20,
+                    color(R.color.call_red)
+                )
+                setTextColor(color(R.color.call_red))
+                UiMotion.pressFeedback(this)
+                setOnClickListener { confirmDeleteRecording(rec) }
+            }
+            buttons.addView(
+                playBtn,
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+            )
+            buttons.addView(
+                deleteBtn,
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) }
+            )
+            row.addView(
+                buttons,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            )
+            recordingsContainer.addView(row)
+        }
+    }
+
+    private fun togglePlayback(path: String) {
+        if (playingPath == path) {
+            stopPlayback()
+            refreshRecordings()
+            return
+        }
+        stopPlayback()
+        try {
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(path)
+                prepare()
+                setOnCompletionListener {
+                    stopPlayback()
+                    refreshRecordings()
+                }
+                start()
+            }
+            playingPath = path
+        } catch (_: Exception) {
+            stopPlayback()
+        }
+        refreshRecordings()
+    }
+
+    private fun stopPlayback() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        playingPath = null
+    }
+
+    private fun confirmDeleteRecording(rec: CallRecorder.RecordingFile) {
+        AlertDialog.Builder(this)
+            .setTitle("حذف التسجيل")
+            .setMessage("هل تريد حذف ${rec.name}؟")
+            .setPositiveButton("حذف") { _, _ ->
+                if (playingPath == rec.file.absolutePath) stopPlayback()
+                rec.file.delete()
+                refreshRecordings()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
     }
 
     // ------------------------------------------------------------------
@@ -754,6 +943,15 @@ class MainActivity : Activity() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = rows[position]
             val cardView = card()
+            val container = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val infoCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
             val typeLabel = when (row.type) {
                 CallLog.Calls.INCOMING_TYPE -> "واردة"
                 CallLog.Calls.OUTGOING_TYPE -> "صادرة"
@@ -762,8 +960,7 @@ class MainActivity : Activity() {
                 CallLog.Calls.BLOCKED_TYPE -> "محظورة"
                 else -> "مكالمة"
             }
-            val whenText = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
-                .format(Date(row.dateMillis))
+            val whenText = recentDateFormat.format(Date(row.dateMillis))
             val duration = if (row.durationSeconds > 0) {
                 " • " + CallDuration.format(row.durationSeconds * 1000L)
             } else {
@@ -784,8 +981,8 @@ class MainActivity : Activity() {
                     textDirection = View.TEXT_DIRECTION_LTR
                 }
             }
-            cardView.addView(title)
-            cardView.addView(
+            infoCol.addView(title)
+            infoCol.addView(
                 bodyText("$typeLabel • $whenText$duration$sim").apply {
                     textSize = 14f
                     gravity = Gravity.START
@@ -794,7 +991,7 @@ class MainActivity : Activity() {
                 }
             )
             if (row.name != null) {
-                cardView.addView(
+                infoCol.addView(
                     bodyText(row.number).apply {
                         textSize = 14f
                         gravity = Gravity.START
@@ -804,8 +1001,40 @@ class MainActivity : Activity() {
                     }
                 )
             }
+            container.addView(
+                infoCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            val sanitized = NumberSanitizer.sanitize(row.number)
+            if (NumberSanitizer.isDialable(sanitized)) {
+                val quickCall = Button(this@MainActivity).apply {
+                    text = "اتصال"
+                    textSize = 14f
+                    isAllCaps = false
+                    typeface = Typeface.DEFAULT_BOLD
+                    background = UiMotion.gradientBackground(
+                        this@MainActivity, color(R.color.call_green),
+                        color(R.color.call_green_dark), 20
+                    )
+                    setTextColor(color(R.color.on_call_action))
+                    UiMotion.pressFeedback(this)
+                    contentDescription = "اتصال بـ ${row.name ?: row.number}"
+                    setOnClickListener {
+                        messageStatus.text = TelecomHelper.placeCall(
+                            this@MainActivity, sanitized, selectedSim
+                        )
+                    }
+                }
+                container.addView(
+                    quickCall,
+                    LinearLayout.LayoutParams(dp(72), dp(42)).apply {
+                        marginStart = dp(10)
+                    }
+                )
+            }
+            cardView.addView(container)
             cardView.setOnClickListener {
-                numberInput.setText(NumberSanitizer.sanitize(row.number))
+                numberInput.setText(sanitized)
                 numberInput.setSelection(numberInput.text.length)
                 showTab(TAB_DIALPAD)
             }
@@ -1362,6 +1591,13 @@ class MainActivity : Activity() {
             }
             REQUEST_CALL_LOG -> loadRecents()
             REQUEST_CONTACTS -> loadContacts()
+            REQUEST_RECORD_AUDIO -> {
+                val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+                if (granted && ::autoRecordSwitch.isInitialized) {
+                    prefs.autoRecordCalls = true
+                    autoRecordSwitch.isChecked = true
+                }
+            }
         }
     }
 
@@ -1529,5 +1765,6 @@ class MainActivity : Activity() {
         const val REQUEST_ROLE_FALLBACK = 4203
         const val REQUEST_CALL_LOG = 4204
         const val REQUEST_CONTACTS = 4205
+        const val REQUEST_RECORD_AUDIO = 4206
     }
 }
