@@ -40,6 +40,21 @@
             android:contentDescription="تعيين التطبيق كتطبيق اتصال افتراضي"
             android:text="تعيين التطبيق كتطبيق اتصال افتراضي" />
 
+        <!-- Role-request diagnostic (Pachat seq 311/314): directly under
+             the set-default button so a failed/cancelled ROLE_DIALER
+             request is visible without scrolling past the dialpad.
+             Selectable so the exact status can be copied into Pachat. -->
+        <TextView
+            android:id="@+id/role_diagnostic_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_status_banner"
+            android:padding="12dp"
+            android:text="تشخيص دور الاتصال الافتراضي: …"
+            android:textIsSelectable="true"
+            android:textSize="14sp" />
+
         <Button
             android:id="@+id/request_permissions_button"
             android:layout_width="match_parent"

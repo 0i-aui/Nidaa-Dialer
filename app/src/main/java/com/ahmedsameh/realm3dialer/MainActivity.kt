@@ -4,8 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
 import android.app.role.RoleManager
+import android.telecom.InCallService
 import android.telecom.TelecomManager
 import android.widget.Button
 import android.widget.EditText
@@ -22,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: DialPrefs
     private lateinit var numberInput: EditText
     private lateinit var defaultDialerStatus: TextView
+    private lateinit var roleDiagnosticStatus: TextView
     private lateinit var permissionsStatus: TextView
     private lateinit var proximityStatus: TextView
     private lateinit var messageStatus: TextView
@@ -35,6 +41,7 @@ class MainActivity : Activity() {
 
         numberInput = findViewById(R.id.number_input)
         defaultDialerStatus = findViewById(R.id.default_dialer_status)
+        roleDiagnosticStatus = findViewById(R.id.role_diagnostic_status)
         permissionsStatus = findViewById(R.id.permissions_status)
         proximityStatus = findViewById(R.id.proximity_status)
         messageStatus = findViewById(R.id.message_status)
@@ -83,6 +90,16 @@ class MainActivity : Activity() {
             numberInput.setText(NumberSanitizer.sanitize(incoming))
         }
         refreshAll()
+        // Visible-from-launch diagnostic (Pachat seq 311/314): the old
+        // failure texts went to messageStatus below the dialpad, so a
+        // failed ROLE_DIALER request looked completely silent on device.
+        setRoleDiagnostic(
+            if (TelecomHelper.isDefaultDialer(this)) {
+                "التطبيق هو تطبيق الاتصال الافتراضي ✅"
+            } else {
+                "التطبيق ليس افتراضيًا بعد. اضغط زر التعيين بالأعلى، وانسخ أي نص يظهر هنا لو حصل فشل."
+            } + "\n" + roleSnapshot("تشخيص الجهاز والدور:")
+        )
     }
 
     override fun onResume() {
@@ -93,12 +110,30 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result API is used deliberately with framework Activities")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_ROLE) {
-            messageStatus.text = if (TelecomHelper.isDefaultDialer(this)) {
-                "تم تعيين التطبيق كتطبيق اتصال افتراضي."
+        if (requestCode == REQUEST_ROLE || requestCode == REQUEST_ROLE_FALLBACK) {
+            val source = if (requestCode == REQUEST_ROLE) {
+                "طلب ROLE_DIALER من النظام"
             } else {
-                "لم يتم تعيين التطبيق كافتراضي بعد."
+                "إعدادات التطبيقات الافتراضية"
             }
+            val resultName = when (resultCode) {
+                Activity.RESULT_OK -> "RESULT_OK (-1)"
+                Activity.RESULT_CANCELED -> "RESULT_CANCELED (0)"
+                else -> "resultCode=$resultCode"
+            }
+            val held = TelecomHelper.isDefaultDialer(this)
+            val text = if (held) {
+                "تم تعيين التطبيق كتطبيق اتصال افتراضي ✅\n" +
+                    "رجع من $source بـ$resultName.\n" +
+                    roleSnapshot("التشخيص بعد الرجوع:")
+            } else {
+                "لم يُعيَّن التطبيق كافتراضي بعد.\n" +
+                    "رجع من $source بـ$resultName من غير ما دور الاتصال يتسجل. " +
+                    "هذا النص كان يضيع أسفل الشاشة قبل الإصلاح (Pachat seq 311/314)؛ " +
+                    "الآن يظهر هنا تحت الزر مباشرة — انسخه وابعه في Pachat لو تكرر.\n" +
+                    roleSnapshot("التشخيص بعد الرجوع:")
+            }
+            setRoleDiagnostic(text)
             refreshAll()
         }
     }
@@ -120,37 +155,201 @@ class MainActivity : Activity() {
         numberInput.setSelection(numberInput.text.length)
     }
 
-    private fun requestDefaultDialer() {
-        if (TelecomHelper.isDefaultDialer(this)) {
-            messageStatus.text = "التطبيق هو تطبيق الاتصال الافتراضي أصلًا."
-            refreshAll()
-            return
+    /**
+     * Writes role-request outcomes to the banner directly under the
+     * "set as default" button (top of the screen), mirroring to the
+     * bottom messageStatus. Before this fix (Pachat seq 311/314) every
+     * branch wrote only to messageStatus far below the dialpad, so on
+     * device a failed/cancelled RoleManager request looked silent:
+     * no early return happens unless already held, but the success,
+     * cancellation and exception texts were all off-screen.
+     */
+    private fun setRoleDiagnostic(text: String) {
+        if (::roleDiagnosticStatus.isInitialized) {
+            roleDiagnosticStatus.text = text
         }
+        if (::messageStatus.isInitialized) {
+            messageStatus.text = text
+        }
+        Log.w("DialerRole", text)
+    }
+
+    private fun roleSnapshot(label: String): String {
         val roleManager = getSystemService(RoleManager::class.java)
-        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)) {
-            try {
-                val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQUEST_ROLE)
-                return
-            } catch (e: Exception) {
-                messageStatus.text =
-                    "تعذر فتح طلب دور الاتصال الافتراضي (${e.javaClass.simpleName})."
-                return
-            }
+        val telecomManager = getSystemService(TelecomManager::class.java)
+        fun safe(block: () -> Any?): String = try {
+            block().toString()
+        } catch (e: Exception) {
+            "خطأ ${e.javaClass.simpleName}: ${e.message}"
         }
-        try {
-            val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+        val dialHandlers = safe {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:123"))
+            packageManager
+                .queryIntentActivities(dialIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                .count { it.activityInfo.packageName == packageName }
+        }
+        val inCallServices = safe {
+            packageManager
+                .queryIntentServices(
+                    Intent(InCallService.SERVICE_INTERFACE), 0
+                )
+                .count { it.serviceInfo.packageName == packageName }
+        }
+        val version = safe {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            "${info.versionName} (${info.longVersionCode})"
+        }
+        return label +
+            "\nAndroid: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+            " | ${Build.MANUFACTURER} ${Build.MODEL} | incremental ${Build.VERSION.INCREMENTAL}" +
+            "\nنسخة التطبيق: $version | الحزمة: $packageName" +
+            "\nRoleManager: ${if (roleManager == null) "غير متاح (null)" else "متاح"}" +
+            " | isRoleAvailable(ROLE_DIALER)=" +
+            (if (roleManager == null) "—" else safe { roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) }) +
+            " | isRoleHeld=" +
+            (if (roleManager == null) "—" else safe { roleManager.isRoleHeld(RoleManager.ROLE_DIALER) }) +
+            "\ndefaultDialerPackage=" + safe { telecomManager?.defaultDialerPackage } +
+            "\nأهلية ظاهرة عند التطبيق: معالجات ACTION_DIAL/tel لنا=$dialHandlers" +
+            "، خدمات InCallService لنا=$inCallServices"
+    }
+
+    private fun tryOpenDefaultAppsSettings(baseText: String, reason: String) {
+        val candidates = listOf(
+            "ACTION_CHANGE_DEFAULT_DIALER" to Intent(
+                TelecomManager.ACTION_CHANGE_DEFAULT_DIALER
+            ).apply {
                 putExtra(
                     TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
                     packageName
                 )
+            },
+            "ACTION_MANAGE_DEFAULT_APPS_SETTINGS" to Intent(
+                Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
+            )
+        )
+        val failures = mutableListOf<String>()
+        for ((label, intent) in candidates) {
+            val resolved = try {
+                intent.resolveActivity(packageManager)
+            } catch (e: Exception) {
+                failures += "$label: resolve رمى ${e.javaClass.simpleName}: ${e.message}"
+                continue
             }
+            if (resolved == null) {
+                failures += "$label: resolve=null"
+                continue
+            }
+            try {
+                setRoleDiagnostic(
+                    baseText + "\nفتحنا $label كمسار بديل ($reason)؛ " +
+                        "يُحلّ إلى ${resolved.flattenToShortString()}. " +
+                        "اختار «متصل» من قائمة تطبيق الاتصال لو ظهرت هناك، " +
+                        "وانسخ النص اللي هيرجع هنا."
+                )
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_ROLE_FALLBACK)
+                return
+            } catch (e: Exception) {
+                failures += "$label: start فشل ${e.javaClass.simpleName}: ${e.message}"
+            }
+        }
+        setRoleDiagnostic(
+            baseText + "\nفشل فتح كل المسارات لتعيين الافتراضي ($reason):\n" +
+                failures.joinToString("\n") +
+                "\nانسخ هذا النص وابعه في Pachat."
+        )
+    }
+
+    private fun requestDefaultDialer() {
+        if (TelecomHelper.isDefaultDialer(this)) {
+            setRoleDiagnostic(
+                "التطبيق هو تطبيق الاتصال الافتراضي أصلًا.\n" +
+                    roleSnapshot("التشخيص:")
+            )
+            refreshAll()
+            return
+        }
+        val before = roleSnapshot("قبل طلب ROLE_DIALER:")
+        setRoleDiagnostic(before + "\nجارٍ محاولة فتح طلب النظام…")
+
+        val roleManager = getSystemService(RoleManager::class.java)
+        if (roleManager == null) {
+            setRoleDiagnostic(
+                before + "\nRoleManager غير متاح (null) على هذا الجهاز؛ " +
+                    "بجرّب فتح إعدادات التطبيقات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "RoleManager null")
+            return
+        }
+
+        val available = try {
+            roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)
+        } catch (e: Exception) {
+            setRoleDiagnostic(
+                before + "\nisRoleAvailable رمى ${e.javaClass.simpleName}: " +
+                    "${e.message}؛ بجرّب الإعدادات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "isRoleAvailable استثناء")
+            return
+        }
+        if (!available) {
+            setRoleDiagnostic(
+                before + "\nisRoleAvailable(ROLE_DIALER)=false على هذا الجهاز؛ " +
+                    "بجرّب فتح إعدادات التطبيقات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "ROLE_DIALER غير متاح حسب isRoleAvailable")
+            return
+        }
+
+        val intent: Intent
+        try {
+            intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
+        } catch (e: Exception) {
+            setRoleDiagnostic(
+                before + "\ncreateRequestRoleIntent فشل: " +
+                    "${e.javaClass.simpleName}: ${e.message}؛ " +
+                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "createRequestRoleIntent فشل")
+            return
+        }
+
+        val resolved = try {
+            intent.resolveActivity(packageManager)
+        } catch (e: Exception) {
+            setRoleDiagnostic(
+                before + "\nresolveActivity لنية طلب الدور رمى " +
+                    "${e.javaClass.simpleName}: ${e.message}؛ " +
+                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "resolveActivity لطلب الدور فشل")
+            return
+        }
+        if (resolved == null) {
+            setRoleDiagnostic(
+                before + "\nنية طلب ROLE_DIALER اتعملت لكن resolveActivity=null " +
+                    "(مفيش activity نظام هيعرض حوار الدور)؛ " +
+                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "resolveActivity=null لطلب الدور")
+            return
+        }
+
+        try {
+            setRoleDiagnostic(
+                before + "\nفتحنا طلب النظام (يُحلّ إلى " +
+                    "${resolved.flattenToShortString()})؛ لو ما ظهرش أي " +
+                    "حوار، النص اللي هيرجع هنا هيقول نتيجة النظام بالظبط…"
+            )
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_ROLE)
         } catch (e: Exception) {
-            messageStatus.text =
-                "تعذر فتح إعدادات تطبيق الاتصال الافتراضي (${e.javaClass.simpleName})."
+            setRoleDiagnostic(
+                before + "\nstartActivityForResult لطلب الدور فشل: " +
+                    "${e.javaClass.simpleName}: ${e.message}؛ " +
+                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
+            )
+            tryOpenDefaultAppsSettings(before, "startActivityForResult لطلب الدور فشل")
         }
     }
 
@@ -206,5 +405,6 @@ class MainActivity : Activity() {
     private companion object {
         const val REQUEST_ROLE = 4201
         const val REQUEST_PERMISSIONS = 4202
+        const val REQUEST_ROLE_FALLBACK = 4203
     }
 }
