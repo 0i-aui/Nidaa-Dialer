@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import android.app.role.RoleManager
 import android.telecom.InCallService
 import android.telecom.TelecomManager
@@ -171,7 +170,9 @@ class MainActivity : Activity() {
         if (::messageStatus.isInitialized) {
             messageStatus.text = text
         }
-        Log.w("DialerRole", text)
+        // No Logcat here (Pachat seq 322): the full snapshot includes
+        // device model/build, so it stays on-screen only and the user
+        // copies it voluntarily; nothing is written to logs automatically.
     }
 
     private fun roleSnapshot(label: String): String {
@@ -314,32 +315,15 @@ class MainActivity : Activity() {
             return
         }
 
-        val resolved = try {
-            intent.resolveActivity(packageManager)
-        } catch (e: Exception) {
-            setRoleDiagnostic(
-                before + "\nresolveActivity لنية طلب الدور رمى " +
-                    "${e.javaClass.simpleName}: ${e.message}؛ " +
-                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "resolveActivity لطلب الدور فشل")
-            return
-        }
-        if (resolved == null) {
-            setRoleDiagnostic(
-                before + "\nنية طلب ROLE_DIALER اتعملت لكن resolveActivity=null " +
-                    "(مفيش activity نظام هيعرض حوار الدور)؛ " +
-                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "resolveActivity=null لطلب الدور")
-            return
-        }
-
+        // Pachat seq 322 (Instinct review on de60548): do NOT gate the
+        // RoleManager intent on resolveActivity(). Android documents
+        // createRequestRoleIntent() for use with startActivityForResult,
+        // so launch directly and let the result/exception show on-screen.
         try {
             setRoleDiagnostic(
-                before + "\nفتحنا طلب النظام (يُحلّ إلى " +
-                    "${resolved.flattenToShortString()})؛ لو ما ظهرش أي " +
-                    "حوار، النص اللي هيرجع هنا هيقول نتيجة النظام بالظبط…"
+                before + "\nجارٍ فتح طلب النظام مباشرة من غير شرط resolveActivity " +
+                    "(Pachat seq 322)؛ لو ما ظهرش أي حوار، النص اللي هيرجع " +
+                    "هنا هيقول نتيجة النظام بالظبط…"
             )
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_ROLE)
