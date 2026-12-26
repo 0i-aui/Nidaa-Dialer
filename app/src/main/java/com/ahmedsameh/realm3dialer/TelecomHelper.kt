@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 
 /** One call-capable account (a SIM, on this phone) the user can pick. */
 data class SimAccount(
@@ -94,13 +95,13 @@ object TelecomHelper {
             ?: return "TelecomManager غير متاح على هذا الجهاز."
         val uri = Uri.fromParts("tel", sanitizedNumber, null)
         val extras = Bundle()
-        // TelecomManager.isEmergencyNumber is not on the API 29 surface,
-        // so ask by reflection where it exists; elsewhere the saved SIM
-        // is passed and Telecom still owns emergency routing.
+        // TelephonyManager.isEmergencyNumber is the API 29 surface
+        // (Instinct, seq 442): an emergency call must never carry the
+        // saved account handle; the system routes it freely.
+        val telephonyManager =
+            activity.getSystemService(TelephonyManager::class.java)
         val isEmergency = try {
-            telecomManager.javaClass
-                .getMethod("isEmergencyNumber", String::class.java)
-                .invoke(telecomManager, sanitizedNumber) as? Boolean ?: false
+            telephonyManager?.isEmergencyNumber(sanitizedNumber) == true
         } catch (_: Exception) {
             false
         }
