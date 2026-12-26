@@ -813,10 +813,11 @@ class SwipeToAnswerView(context: Context) : View(context) {
         val radius = height / 2f
         canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(),
             radius, radius, trackPaint)
-        textPaint.textSize = height * 0.30f
+        textPaint.textSize = height * 0.28f
         val baseline = height / 2f -
             (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText("رفض ⟵   اسحب   ⟶ رد", width / 2f, baseline, textPaint)
+        canvas.drawText("رفض ⟵", width * 0.20f, baseline, textPaint)
+        canvas.drawText("⟶ رد", width * 0.80f, baseline, textPaint)
         val knobRadius = radius - dp(6)
         val centerX = (width / 2f + dragX)
             .coerceIn(knobRadius + dp(6), width - knobRadius - dp(6))

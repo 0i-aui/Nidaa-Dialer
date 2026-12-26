@@ -137,6 +137,7 @@ object CallSession {
         if (calls.isEmpty()) {
             proximity?.release()
             if (CallRecorder.isRecording) CallRecorder.stop()
+            CallRecorder.clearError()
             audioState = null
         }
         notifyChangedLocked()
@@ -248,11 +249,15 @@ object CallSession {
     }
 
     private fun applyProximityLocked() {
-        val anyActive = calls.any { it.state == Call.STATE_ACTIVE }
-        if (anyActive) {
+        val shouldEngageProximity = calls.any {
+            it.state == Call.STATE_ACTIVE ||
+                it.state == Call.STATE_DIALING ||
+                it.state == Call.STATE_CONNECTING
+        }
+        if (shouldEngageProximity) {
             proximity?.applyForActiveCall(prefs?.disableProximityScreenOff == true)
         } else {
-            // No active call (e.g. the last one moved ACTIVE -> HOLDING):
+            // No active/dialing call (e.g. moved ACTIVE -> HOLDING):
             // the screen-off lock must not outlive the active call.
             proximity?.release()
         }

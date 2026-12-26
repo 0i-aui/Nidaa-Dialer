@@ -16,6 +16,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Settings
@@ -40,6 +42,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,11 +69,13 @@ class MainActivity : Activity() {
     private lateinit var setupNotificationsButton: Button
     private lateinit var setupFullScreenButton: Button
     private lateinit var numberInput: EditText
+    private lateinit var dialpadMatchText: TextView
     private lateinit var simButton: Button
     private lateinit var messageStatus: TextView
     private lateinit var diagnosticsText: TextView
     private lateinit var proximitySwitch: Switch
     private lateinit var autoRecordSwitch: Switch
+    private lateinit var recordingsHeader: TextView
     private lateinit var recordingsContainer: LinearLayout
 
     private val panels = mutableMapOf<Int, View>()
@@ -79,6 +84,10 @@ class MainActivity : Activity() {
 
     private lateinit var recentsList: ListView
     private lateinit var recentsEmpty: TextView
+    private lateinit var recentsAllButton: Button
+    private lateinit var recentsMissedButton: Button
+    private var recentsMissedOnly = false
+    private var allRecentRows: List<RecentRow> = emptyList()
     private lateinit var contactsList: ListView
     private lateinit var contactsEmpty: TextView
     private lateinit var contactsSearch: EditText
@@ -97,6 +106,25 @@ class MainActivity : Activity() {
     private var contactsLoading = false
     private var mediaPlayer: MediaPlayer? = null
     private var playingPath: String? = null
+    private var activePlayButton: Button? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val playbackTicker = object : Runnable {
+        override fun run() {
+            val mp = mediaPlayer
+            val btn = activePlayButton
+            if (mp != null && btn != null && playingPath != null) {
+                try {
+                    if (mp.isPlaying) {
+                        val pos = CallDuration.format(mp.currentPosition.toLong())
+                        val dur = CallDuration.format(mp.duration.toLong().coerceAtLeast(0L))
+                        btn.text = "إيقاف ($pos / $dur)"
+                        uiHandler.postDelayed(this, 500L)
+                    }
+                } catch (_: IllegalStateException) {
+                }
+            }
+        }
+    }
     private val recentDateFormat = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
 
     data class RecentRow(
@@ -130,6 +158,13 @@ class MainActivity : Activity() {
         super.onResume()
         refreshSetup()
         refreshSims()
+        if (::proximitySwitch.isInitialized) {
+            proximitySwitch.isChecked = prefs.disableProximityScreenOff
+        }
+        if (::autoRecordSwitch.isInitialized) {
+            autoRecordSwitch.isChecked =
+                prefs.autoRecordCalls && CallRecorder.hasPermission(this)
+        }
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
         if (activeTab == TAB_MORE) refreshRecordings()
@@ -380,12 +415,38 @@ class MainActivity : Activity() {
             contentDescription = "رقم الهاتف"
             setTextColor(color(R.color.on_surface))
             setHintTextColor(color(R.color.on_surface_variant))
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    updateDialpadMatch(s?.toString())
+                }
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) = Unit
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) = Unit
+            })
         }
         column.addView(
             numberInput,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
-            ).apply { topMargin = dp(12) }
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(68)
+            ).apply { topMargin = dp(10) }
+        )
+
+        dialpadMatchText = TextView(this).apply {
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.accent))
+            visibility = View.GONE
+        }
+        column.addView(
+            dialpadMatchText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
         )
 
         simButton = Button(this).apply {
@@ -539,6 +600,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateDialpadMatch(raw: String?) {
+        if (!::dialpadMatchText.isInitialized) return
+        val sanitized = NumberSanitizer.sanitize(raw.orEmpty())
+        if (sanitized.length < 3 ||
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            dialpadMatchText.visibility = View.GONE
+            dialpadMatchText.text = ""
+            return
+        }
+        Thread {
+            val name = ContactLookup.lookup(this, sanitized).displayName
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val current = NumberSanitizer.sanitize(numberInput.text.toString())
+                if (current != sanitized) return@runOnUiThread
+                if (name != null) {
+                    dialpadMatchText.text = name
+                    dialpadMatchText.visibility = View.VISIBLE
+                } else {
+                    dialpadMatchText.text = ""
+                    dialpadMatchText.visibility = View.GONE
+                }
+            }
+        }.start()
+    }
+
 
     // ------------------------------------------------------------------
     // More: settings + diagnostics, out of the dialpad's way (seq 390).
@@ -628,10 +717,11 @@ class MainActivity : Activity() {
         column.addView(recorderCard)
 
         val recordingsCard = card()
-        recordingsCard.addView(bodyText("التسجيلات المحفوظة").apply {
+        recordingsHeader = bodyText("التسجيلات المحفوظة").apply {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
-        })
+        }
+        recordingsCard.addView(recordingsHeader)
         recordingsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -656,7 +746,15 @@ class MainActivity : Activity() {
     private fun refreshRecordings() {
         if (!::recordingsContainer.isInitialized) return
         recordingsContainer.removeAllViews()
+        activePlayButton = null
         val items = CallRecorder.listRecordings(this)
+        if (::recordingsHeader.isInitialized) {
+            recordingsHeader.text = if (items.isEmpty()) {
+                "التسجيلات المحفوظة"
+            } else {
+                "التسجيلات المحفوظة (${items.size})"
+            }
+        }
         if (items.isEmpty()) {
             recordingsContainer.addView(bodyText("لا توجد تسجيلات محفوظة بعد.").apply {
                 textSize = 14f
@@ -673,17 +771,35 @@ class MainActivity : Activity() {
             }
             val whenText = recentDateFormat.format(Date(rec.lastModifiedMillis))
             val sizeText = CallRecorder.formatFileSize(rec.sizeBytes)
-            row.addView(bodyText(rec.name).apply {
-                textSize = 14f
+            val number = CallRecorder.extractNumberFromFileName(rec.name)
+            val titleView = bodyText(number ?: rec.name).apply {
+                textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 textDirection = View.TEXT_DIRECTION_LTR
                 gravity = Gravity.START
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            })
-            row.addView(bodyText("$whenText • $sizeText").apply {
+            }
+            val metaView = bodyText("$whenText • $sizeText").apply {
                 textSize = 13f
                 setTextColor(color(R.color.on_surface_variant))
-            })
+            }
+            row.addView(titleView)
+            row.addView(metaView)
+            Thread {
+                val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
+                val durationMs = CallRecorder.readDurationMillis(rec.file)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (contactName != null) {
+                        titleView.text = "$contactName ($number)"
+                        titleView.textDirection = View.TEXT_DIRECTION_RTL
+                    }
+                    if (durationMs > 0L) {
+                        val durText = CallDuration.format(durationMs)
+                        metaView.text = "$whenText • $durText • $sizeText"
+                    }
+                }
+            }.start()
             val buttons = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -700,6 +816,11 @@ class MainActivity : Activity() {
                 setTextColor(color(R.color.on_surface))
                 UiMotion.pressFeedback(this)
                 setOnClickListener { togglePlayback(rec.file.absolutePath) }
+            }
+            if (isPlaying) {
+                activePlayButton = playBtn
+                uiHandler.removeCallbacks(playbackTicker)
+                uiHandler.post(playbackTicker)
             }
             val deleteBtn = Button(this).apply {
                 text = "حذف"
@@ -757,6 +878,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopPlayback() {
+        uiHandler.removeCallbacks(playbackTicker)
+        activePlayButton = null
         try {
             mediaPlayer?.stop()
         } catch (_: Exception) {
@@ -840,6 +963,47 @@ class MainActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(dp(16), dp(4), dp(16), dp(8))
         }
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        recentsAllButton = Button(this).apply {
+            text = "الكل"
+            textSize = 14f
+            isAllCaps = false
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                recentsMissedOnly = false
+                applyRecentsFilter()
+            }
+        }
+        recentsMissedButton = Button(this).apply {
+            text = "الفائتة"
+            textSize = 14f
+            isAllCaps = false
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                recentsMissedOnly = true
+                applyRecentsFilter()
+            }
+        }
+        filterRow.addView(
+            recentsAllButton,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        )
+        filterRow.addView(
+            recentsMissedButton,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) }
+        )
+        column.addView(
+            filterRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        )
+        updateRecentsFilterButtons()
+
         recentsEmpty = bodyText("")
         column.addView(recentsEmpty)
         recentsList = ListView(this).apply {
@@ -855,6 +1019,38 @@ class MainActivity : Activity() {
             )
         )
         return column
+    }
+
+    private fun updateRecentsFilterButtons() {
+        if (!::recentsAllButton.isInitialized) return
+        fun style(btn: Button, active: Boolean) {
+            btn.background = UiMotion.rippleBackground(
+                this,
+                color(if (active) R.color.accent_container else R.color.surface_variant),
+                20,
+                color(R.color.accent_container)
+            )
+            btn.setTextColor(color(if (active) R.color.accent else R.color.on_surface_variant))
+            btn.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        style(recentsAllButton, !recentsMissedOnly)
+        style(recentsMissedButton, recentsMissedOnly)
+    }
+
+    private fun applyRecentsFilter() {
+        updateRecentsFilterButtons()
+        if (!::recentsList.isInitialized) return
+        val filtered = if (recentsMissedOnly) {
+            allRecentRows.filter { it.type == CallLog.Calls.MISSED_TYPE }
+        } else {
+            allRecentRows
+        }
+        recentsEmpty.text = when {
+            allRecentRows.isEmpty() -> "لا توجد مكالمات في السجل بعد."
+            filtered.isEmpty() -> "لا توجد مكالمات فائتة."
+            else -> ""
+        }
+        recentsList.adapter = RecentAdapter(filtered)
     }
 
     private fun loadRecents() {
@@ -881,16 +1077,15 @@ class MainActivity : Activity() {
             }
             return
         }
-        recentsEmpty.text = "جارٍ تحميل سجل المكالمات…"
+        if (allRecentRows.isEmpty()) {
+            recentsEmpty.text = "جارٍ تحميل سجل المكالمات…"
+        }
         Thread {
             val rows = queryRecents()
             runOnUiThread {
-                recentsEmpty.text = if (rows.isEmpty()) {
-                    "لا توجد مكالمات في السجل بعد."
-                } else {
-                    ""
-                }
-                recentsList.adapter = RecentAdapter(rows)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                allRecentRows = rows
+                applyRecentsFilter()
             }
         }.start()
     }
@@ -940,18 +1135,82 @@ class MainActivity : Activity() {
         override fun getItem(position: Int): RecentRow = rows[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
+        private inner class Holder(
+            val cardView: LinearLayout,
+            val title: TextView,
+            val meta: TextView,
+            val number: TextView,
+            val quickCall: Button
+        )
+
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = rows[position]
-            val cardView = card()
-            val container = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-                gravity = Gravity.CENTER_VERTICAL
+            val wrapper: View
+            val holder: Holder
+            if (convertView != null && convertView.tag is Holder) {
+                wrapper = convertView
+                holder = convertView.tag as Holder
+            } else {
+                val cardView = card()
+                val container = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val infoCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                }
+                val title = bodyText("").apply {
+                    textSize = 17f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                }
+                val meta = bodyText("").apply {
+                    textSize = 14f
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    setTextColor(color(R.color.on_surface_variant))
+                }
+                val number = bodyText("").apply {
+                    textSize = 14f
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    setTextColor(color(R.color.on_surface_variant))
+                }
+                infoCol.addView(title)
+                infoCol.addView(meta)
+                infoCol.addView(number)
+                container.addView(
+                    infoCol,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                val quickCall = Button(this@MainActivity).apply {
+                    text = "اتصال"
+                    textSize = 14f
+                    isAllCaps = false
+                    typeface = Typeface.DEFAULT_BOLD
+                    background = UiMotion.gradientBackground(
+                        this@MainActivity, color(R.color.call_green),
+                        color(R.color.call_green_dark), 20
+                    )
+                    setTextColor(color(R.color.on_call_action))
+                    UiMotion.pressFeedback(this)
+                }
+                container.addView(
+                    quickCall,
+                    LinearLayout.LayoutParams(dp(72), dp(42)).apply {
+                        marginStart = dp(10)
+                    }
+                )
+                cardView.addView(container)
+                wrapper = listCardWrapper(cardView)
+                holder = Holder(cardView, title, meta, number, quickCall)
+                wrapper.tag = holder
             }
-            val infoCol = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-            }
+
             val typeLabel = when (row.type) {
                 CallLog.Calls.INCOMING_TYPE -> "واردة"
                 CallLog.Calls.OUTGOING_TYPE -> "صادرة"
@@ -967,80 +1226,44 @@ class MainActivity : Activity() {
                 ""
             }
             val sim = row.simLabel?.let { " • $it" } ?: ""
-            val title = bodyText(row.name ?: row.number).apply {
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                if (row.type == CallLog.Calls.MISSED_TYPE) {
-                    setTextColor(color(R.color.call_red))
-                }
-                gravity = Gravity.START
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                if (row.name == null) {
-                    // Bare numbers read LTR, aligned to the same start
-                    // edge as every other line in the card (seq 456).
-                    textDirection = View.TEXT_DIRECTION_LTR
-                }
-            }
-            infoCol.addView(title)
-            infoCol.addView(
-                bodyText("$typeLabel • $whenText$duration$sim").apply {
-                    textSize = 14f
-                    gravity = Gravity.START
-                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                    setTextColor(color(R.color.on_surface_variant))
-                }
-            )
-            if (row.name != null) {
-                infoCol.addView(
-                    bodyText(row.number).apply {
-                        textSize = 14f
-                        gravity = Gravity.START
-                        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                        textDirection = View.TEXT_DIRECTION_LTR
-                        setTextColor(color(R.color.on_surface_variant))
-                    }
+
+            holder.title.text = row.name ?: row.number
+            holder.title.setTextColor(
+                color(
+                    if (row.type == CallLog.Calls.MISSED_TYPE) R.color.call_red
+                    else R.color.on_surface
                 )
-            }
-            container.addView(
-                infoCol,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             )
+            holder.title.textDirection =
+                if (row.name == null) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_INHERIT
+            holder.meta.text = "$typeLabel • $whenText$duration$sim"
+            if (row.name != null) {
+                holder.number.text = row.number
+                holder.number.visibility = View.VISIBLE
+            } else {
+                holder.number.visibility = View.GONE
+            }
+
             val sanitized = NumberSanitizer.sanitize(row.number)
             if (NumberSanitizer.isDialable(sanitized)) {
-                val quickCall = Button(this@MainActivity).apply {
-                    text = "اتصال"
-                    textSize = 14f
-                    isAllCaps = false
-                    typeface = Typeface.DEFAULT_BOLD
-                    background = UiMotion.gradientBackground(
-                        this@MainActivity, color(R.color.call_green),
-                        color(R.color.call_green_dark), 20
+                holder.quickCall.visibility = View.VISIBLE
+                holder.quickCall.contentDescription = "اتصال بـ ${row.name ?: row.number}"
+                holder.quickCall.setOnClickListener {
+                    messageStatus.text = TelecomHelper.placeCall(
+                        this@MainActivity, sanitized, selectedSim
                     )
-                    setTextColor(color(R.color.on_call_action))
-                    UiMotion.pressFeedback(this)
-                    contentDescription = "اتصال بـ ${row.name ?: row.number}"
-                    setOnClickListener {
-                        messageStatus.text = TelecomHelper.placeCall(
-                            this@MainActivity, sanitized, selectedSim
-                        )
-                    }
                 }
-                container.addView(
-                    quickCall,
-                    LinearLayout.LayoutParams(dp(72), dp(42)).apply {
-                        marginStart = dp(10)
-                    }
-                )
+            } else {
+                holder.quickCall.visibility = View.GONE
             }
-            cardView.addView(container)
-            cardView.setOnClickListener {
+            holder.cardView.setOnClickListener {
                 numberInput.setText(sanitized)
                 numberInput.setSelection(numberInput.text.length)
                 showTab(TAB_DIALPAD)
             }
-            cardView.contentDescription =
+            holder.cardView.contentDescription =
                 "${row.name ?: row.number}، $typeLabel، $whenText"
-            return listCardWrapper(cardView)
+            return wrapper
         }
     }
 
@@ -1193,30 +1416,36 @@ class MainActivity : Activity() {
         override fun getItem(position: Int): ContactRow = rows[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
+        private inner class Holder(
+            val cardView: LinearLayout,
+            val photo: ImageView,
+            val avatar: TextView,
+            val name: TextView,
+            val number: TextView
+        )
+
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = rows[position]
-            val cardView = card()
-            val line = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val photoView = if (row.photoUri != null) {
-                ImageView(this@MainActivity).apply {
+            val wrapper: View
+            val holder: Holder
+            if (convertView != null && convertView.tag is Holder) {
+                wrapper = convertView
+                holder = convertView.tag as Holder
+            } else {
+                val cardView = card()
+                val line = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val avatarBox = FrameLayout(this@MainActivity)
+                val photo = ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageURI(row.photoUri)
                     background = rounded(color(R.color.surface_variant), 28)
                     clipToOutline = true
-                    contentDescription = "صورة ${row.name}"
-                }.takeIf { it.drawable != null }
-            } else {
-                null
-            }
-            if (photoView != null) {
-                line.addView(photoView, LinearLayout.LayoutParams(dp(56), dp(56)))
-            } else {
+                    visibility = View.GONE
+                }
                 val avatar = TextView(this@MainActivity).apply {
-                    text = row.name.trim().take(1).uppercase()
                     textSize = 20f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -1226,37 +1455,59 @@ class MainActivity : Activity() {
                         color(R.color.accent), 28
                     )
                 }
-                line.addView(avatar, LinearLayout.LayoutParams(dp(56), dp(56)))
-            }
-            val texts = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            texts.addView(
-                bodyText(row.name).apply {
+                avatarBox.addView(avatar, FrameLayout.LayoutParams(dp(56), dp(56)))
+                avatarBox.addView(photo, FrameLayout.LayoutParams(dp(56), dp(56)))
+                line.addView(avatarBox, LinearLayout.LayoutParams(dp(56), dp(56)))
+
+                val texts = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val name = bodyText("").apply {
                     textSize = 17f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.START
                     textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 }
-            )
-            texts.addView(
-                bodyText(row.number).apply {
+                val number = bodyText("").apply {
                     textSize = 14f
                     gravity = Gravity.START
                     textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                     textDirection = View.TEXT_DIRECTION_LTR
                     setTextColor(color(R.color.on_surface_variant))
                 }
-            )
-            line.addView(
-                texts,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { marginStart = dp(12) }
-            )
-            cardView.addView(line)
-            cardView.setOnClickListener { showContactDetail(row) }
-            cardView.contentDescription = "${row.name}، ${row.number}"
-            return listCardWrapper(cardView)
+                texts.addView(name)
+                texts.addView(number)
+                line.addView(
+                    texts,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply { marginStart = dp(12) }
+                )
+                cardView.addView(line)
+                wrapper = listCardWrapper(cardView)
+                holder = Holder(cardView, photo, avatar, name, number)
+                wrapper.tag = holder
+            }
+
+            if (row.photoUri != null) {
+                holder.photo.setImageURI(row.photoUri)
+            } else {
+                holder.photo.setImageDrawable(null)
+            }
+            val hasPhoto = row.photoUri != null && holder.photo.drawable != null
+            if (hasPhoto) {
+                holder.photo.visibility = View.VISIBLE
+                holder.photo.contentDescription = "صورة ${row.name}"
+                holder.avatar.visibility = View.GONE
+            } else {
+                holder.photo.visibility = View.GONE
+                holder.avatar.visibility = View.VISIBLE
+                holder.avatar.text = row.name.trim().take(1).uppercase()
+            }
+            holder.name.text = row.name
+            holder.number.text = row.number
+            holder.cardView.setOnClickListener { showContactDetail(row) }
+            holder.cardView.contentDescription = "${row.name}، ${row.number}"
+            return wrapper
         }
     }
 
@@ -1596,6 +1847,12 @@ class MainActivity : Activity() {
                 if (granted && ::autoRecordSwitch.isInitialized) {
                     prefs.autoRecordCalls = true
                     autoRecordSwitch.isChecked = true
+                } else if (!granted) {
+                    Toast.makeText(
+                        this,
+                        "يلزم منح صلاحية الميكروفون لتفعيل تسجيل المكالمات.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }

@@ -88,12 +88,16 @@ object CallRecorder {
                 CallSession.logDiagnostic("recorder started source=$source")
                 return true
             }
+            if (outFile.exists()) outFile.delete()
         }
 
-        if (outFile.exists()) outFile.delete()
         lastError = "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
         CallSession.logDiagnostic("recorder failed all audio sources")
         return false
+    }
+
+    fun clearError() {
+        lastError = null
     }
 
     private fun createRecorder(audioSource: Int, outFile: File): MediaRecorder? {
@@ -175,6 +179,34 @@ object CallRecorder {
         return files
             .sortedByDescending { it.lastModified() }
             .map { RecordingFile(it, it.name, it.lastModified(), it.length()) }
+    }
+
+    fun readDurationMillis(file: File): Long {
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Extracts the phone number (or null if unknown) from a recording filename. */
+    internal fun extractNumberFromFileName(fileName: String): String? {
+        val stem = fileName.removeSuffix(".m4a").removeSuffix(".M4A")
+        if (!stem.startsWith("call_")) return null
+        // Format: call_yyyyMMdd_HHmmss_<numberOrUnknown>
+        val parts = stem.split('_', limit = 4)
+        if (parts.size < 4) return null
+        val raw = parts[3]
+        return if (raw.isBlank() || raw == "unknown") null else raw
     }
 
     /** Pure filename builder kept testable without Android APIs. */

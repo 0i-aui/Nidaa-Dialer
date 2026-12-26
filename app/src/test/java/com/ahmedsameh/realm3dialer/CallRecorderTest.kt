@@ -26,4 +26,17 @@ class CallRecorderTest {
         assertEquals("2.0 KB", CallRecorder.formatFileSize(2048L))
         assertEquals("1.5 MB", CallRecorder.formatFileSize(1572864L))
     }
+
+    @Test
+    fun extractsNumberFromFileName() {
+        assertEquals(
+            "+201001234567",
+            CallRecorder.extractNumberFromFileName("call_20261226_210800_+201001234567.m4a")
+        )
+        assertEquals(
+            null,
+            CallRecorder.extractNumberFromFileName("call_20261226_210800_unknown.m4a")
+        )
+        assertEquals(null, CallRecorder.extractNumberFromFileName("other.m4a"))
+    }
 }
