@@ -31,40 +31,63 @@ android {
     // CI reads them from GitHub Secrets via the environment, local
     // builds from the git-ignored local.properties. Move the keystore
     // itself into Secrets before sharing/publishing or adding anyone.
-    signingConfigs {
-        create("stable") {
-            val localProps = Properties()
-            val localFile = rootProject.file("local.properties")
-            if (localFile.exists()) {
-                localFile.inputStream().use { localProps.load(it) }
-            }
-            fun secret(env: String, prop: String): String =
-                System.getenv(env)?.takeIf { it.isNotBlank() }
-                    ?: localProps.getProperty(prop)?.takeIf { it.isNotBlank() }
-                    ?: throw GradleException(
-                        "Missing signing secret: set $env in the environment " +
-                            "(GitHub Secrets in CI) or $prop in local.properties"
-                    )
-            val encoded = rootProject.file("signing/dialer.keystore.b64")
-            val decoded = layout.buildDirectory
-                .file("signing/dialer.keystore").get().asFile
-            decoded.parentFile.mkdirs()
-            decoded.writeBytes(
-                Base64.getMimeDecoder().decode(encoded.readText())
+    // Signing is optional at configuration time: pull-request builds
+    // run with no Secrets and contents:read (Instinct, seq 519), so
+    // they compile and test unsigned/debug-signed. Push builds get
+    // the Secrets and sign with the stable key. A partial set of
+    // secrets is a hard error, never a silent fallback.
+    val signingSecrets: Triple<String, String, String>? = run {
+        val localProps = Properties()
+        val localFile = rootProject.file("local.properties")
+        if (localFile.exists()) {
+            localFile.inputStream().use { localProps.load(it) }
+        }
+        fun secret(env: String, prop: String): String? =
+            System.getenv(env)?.takeIf { it.isNotBlank() }
+                ?: localProps.getProperty(prop)?.takeIf { it.isNotBlank() }
+        val store = secret("DIALER_STORE_PASSWORD", "dialer.storePassword")
+        val alias = secret("DIALER_KEY_ALIAS", "dialer.keyAlias")
+        val key = secret("DIALER_KEY_PASSWORD", "dialer.keyPassword")
+        when {
+            store == null && alias == null && key == null -> null
+            store != null && alias != null && key != null ->
+                Triple(store, alias, key)
+            else -> throw GradleException(
+                "Partial signing secrets: set all of DIALER_STORE_PASSWORD, " +
+                    "DIALER_KEY_ALIAS, DIALER_KEY_PASSWORD (or the " +
+                    "dialer.* local.properties keys), or none"
             )
-            storeFile = decoded
-            storePassword = secret("DIALER_STORE_PASSWORD", "dialer.storePassword")
-            keyAlias = secret("DIALER_KEY_ALIAS", "dialer.keyAlias")
-            keyPassword = secret("DIALER_KEY_PASSWORD", "dialer.keyPassword")
+        }
+    }
+
+    signingConfigs {
+        if (signingSecrets != null) {
+            create("stable") {
+                val encoded = rootProject.file("signing/dialer.keystore.b64")
+                val decoded = layout.buildDirectory
+                    .file("signing/dialer.keystore").get().asFile
+                decoded.parentFile.mkdirs()
+                decoded.writeBytes(
+                    Base64.getMimeDecoder().decode(encoded.readText())
+                )
+                storeFile = decoded
+                storePassword = signingSecrets.first
+                keyAlias = signingSecrets.second
+                keyPassword = signingSecrets.third
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("stable")
+            if (signingSecrets != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
         release {
-            signingConfig = signingConfigs.getByName("stable")
+            if (signingSecrets != null) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

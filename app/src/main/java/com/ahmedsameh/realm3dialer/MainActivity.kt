@@ -1420,8 +1420,13 @@ class MainActivity : Activity() {
     // Small view helpers
     // ------------------------------------------------------------------
 
-    /** Staggered fade-rise for list rows when a tab first fills. */
-    private fun listEntrance(): LayoutAnimationController {
+    /**
+     * Staggered fade-rise for list rows when a tab first fills, or null
+     * when system animations are off (Instinct, Pachat seq 525), so the
+     * lists stay still like every other UiMotion animation.
+     */
+    private fun listEntrance(): LayoutAnimationController? {
+        if (!UiMotion.animationsEnabled(this)) return null
         val fade = AlphaAnimation(0f, 1f).apply { duration = 260L }
         val rise = TranslateAnimation(0f, 0f, dp(18).toFloat(), 0f)
             .apply { duration = 260L }
