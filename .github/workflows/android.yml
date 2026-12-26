@@ -6,10 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Read-only everywhere (Instinct, seq 519): the one-time signing-key
-# rotation already committed its keystore, so no job needs to push.
-# Pull-request runs get no Secrets at all; only the push-only signed
-# build step below receives them.
+# Read-only by default (Instinct, seq 519). Pull-request runs get no
+# Secrets and no write token. The only write anywhere is the push-only
+# rotate job below, which runs solely when signing/ROTATE_ONCE exists
+# (Ahmed chose a neutral certificate subject, Pachat seq 529, so the
+# key is regenerated once with no name or country in it). After that
+# rotation commit, this workflow is replaced by the read-only one.
 permissions:
   contents: read
 
@@ -48,10 +50,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ./gradlew assembleDebug --no-daemon
 
-      # Signed build only on push to a reviewed branch, the only step
-      # that receives the signing Secrets.
+      # Signed build only on push to main or the reviewed dialer branch
+      # (Instinct, seq 532), the only step that receives the Secrets.
+      # Any other feat/** branch compiles and tests secret-free.
       - name: Build signed debug APK
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
         env:
           DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
           DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
@@ -59,9 +62,63 @@ jobs:
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
         uses: actions/upload-artifact@v4
         with:
           name: dialer-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  rotate:
+    # Push only, never pull_request: regenerates the signing key once
+    # with a neutral certificate subject when the marker is present,
+    # commits the new keystore, and removes the marker. That commit
+    # triggers the next push run, which builds signed with the new key.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Rotate signing key once (neutral subject)
+        env:
+          DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
+          DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
+          DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
+        run: |
+          if [ ! -f signing/ROTATE_ONCE ]; then
+            echo "No rotation marker; nothing to do."
+            exit 0
+          fi
+          test -n "$DIALER_STORE_PASSWORD"
+          test -n "$DIALER_KEY_ALIAS"
+          test -n "$DIALER_KEY_PASSWORD"
+          rm -f signing/dialer.keystore
+          keytool -genkeypair \
+            -keystore signing/dialer.keystore \
+            -alias "$DIALER_KEY_ALIAS" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$DIALER_STORE_PASSWORD" \
+            -keypass "$DIALER_KEY_PASSWORD" \
+            -dname "CN=Dialer, O=Dialer"
+          keytool -list -v \
+            -keystore signing/dialer.keystore \
+            -alias "$DIALER_KEY_ALIAS" \
+            -storepass "$DIALER_STORE_PASSWORD" \
+            | grep -E "Owner:|SHA256:"
+          base64 -w 76 signing/dialer.keystore > signing/dialer.keystore.b64
+          rm -f signing/dialer.keystore signing/ROTATE_ONCE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add signing/dialer.keystore.b64 signing/ROTATE_ONCE
+          git commit -m "Rotate signing key once; neutral certificate subject (seq 522, 529)"
+          git push origin "HEAD:${{ github.ref_name }}"
