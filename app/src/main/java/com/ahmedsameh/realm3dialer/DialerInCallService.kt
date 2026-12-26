@@ -2,39 +2,52 @@ package com.ahmedsameh.realm3dialer
 
 import android.content.Intent
 import android.telecom.Call
+import android.telecom.CallAudioState
 import android.telecom.InCallService
 
 /**
- * Surfaces calls (SIM and placed through this app) in [InCallActivity].
- * Answer/end actions go through the telecom [Call] held in [CallSession].
+ * Surfaces calls (SIM and placed through this app) in [InCallActivity]
+ * and in the call notification. Answer/end/mute/route actions go through
+ * the telecom [Call]s held in [CallSession].
+ *
+ * IN_CALL_SERVICE_RINGING is deliberately not declared: the system keeps
+ * ringing duty, this service owns the UI and notification only.
  */
 class DialerInCallService : InCallService() {
 
     override fun onCreate() {
         super.onCreate()
-        CallSession.bind(this)
+        CallSession.attachService(this)
+    }
+
+    override fun onDestroy() {
+        CallSession.detachService(this)
+        super.onDestroy()
     }
 
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
-        CallSession.bind(this)
-        CallSession.setCurrentCall(call)
+        CallSession.attachService(this)
+        CallSession.onCallAdded(call)
         val intent = Intent(this, InCallActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         try {
             startActivity(intent)
         } catch (_: RuntimeException) {
-            // Background-start restrictions can defer the UI; the call itself
-            // is still tracked in CallSession and shows on next Activity start.
+            // Background-start restrictions can defer the activity; the
+            // full-screen-intent notification is the lock-screen path and
+            // the call itself is tracked in CallSession.
         }
     }
 
     override fun onCallRemoved(call: Call) {
-        if (CallSession.currentCall === call) {
-            CallSession.stopRecording()
-            CallSession.setCurrentCall(null)
-        }
+        CallSession.onCallRemoved(call)
         super.onCallRemoved(call)
+    }
+
+    override fun onCallAudioStateChanged(audioState: CallAudioState?) {
+        super.onCallAudioStateChanged(audioState)
+        CallSession.onAudioStateChanged(audioState)
     }
 }

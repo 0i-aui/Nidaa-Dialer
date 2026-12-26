@@ -2,45 +2,59 @@ package com.ahmedsameh.realm3dialer
 
 import android.content.Context
 import android.telecom.Call
+import android.telecom.CallAudioState
+import android.telecom.InCallService
+import android.telecom.VideoProfile
 
 /**
- * Holds the single live telecom [Call] for this MVP. Memory-only: nothing
- * here survives process death, and no call data is persisted or uploaded.
+ * Holds the live telecom calls for the in-call UI and notification.
+ * Memory-only: nothing here survives process death, and no call data is
+ * persisted, logged or uploaded.
  *
- * Known limitation (Instinct, Pachat seq 269): only one current call is
- * tracked, so concurrent/waiting calls are not represented in the in-call
- * UI. That must be addressed before real-world use or merge; it is not part
- * of the call-path fix in this revision.
+ * Tracks every call Telecom hands the InCallService (addressing Instinct's
+ * seq 269 limitation): a ringing call wins the screen, then the active /
+ * dialing one, then a held one. The others stay reachable through the
+ * call-waiting actions instead of being invisible.
  */
 object CallSession {
+
+    private val calls = mutableListOf<Call>()
+    private val callbacks = mutableMapOf<Call, Call.Callback>()
+
     @Volatile
-    var currentCall: Call? = null
+    var audioState: CallAudioState? = null
         private set
+
+    @Volatile
+    private var service: InCallService? = null
+
+    @Volatile
+    private var appContext: Context? = null
 
     /** Invoked (possibly on a binder thread) whenever call state changes. */
     @Volatile
     var listener: (() -> Unit)? = null
 
     private var prefs: DialPrefs? = null
-    private var recorder: ExperimentalRecorder? = null
     private var proximity: ProximityController? = null
-    private var callbackCall: Call? = null
 
-    private val callCallback = object : Call.Callback() {
-        override fun onStateChanged(call: Call, state: Int) {
-            handleState(call, state)
-        }
+    /** The call the UI should show right now, or null when there is none. */
+    val currentCall: Call?
+        @Synchronized get() = pickCurrentLocked()
 
-        override fun onDetailsChanged(call: Call, details: Call.Details) {
-            listener?.invoke()
-        }
+    /** All live calls, current first. */
+    @Synchronized
+    fun allCalls(): List<Call> {
+        val current = pickCurrentLocked()
+        return if (current == null) calls.toList()
+        else listOf(current) + calls.filter { it !== current }
     }
 
     @Synchronized
     fun bind(context: Context) {
         val ctx = context.applicationContext
+        appContext = ctx
         if (prefs == null) prefs = DialPrefs(ctx)
-        if (recorder == null) recorder = ExperimentalRecorder(ctx)
         if (proximity == null) proximity = ProximityController(ctx)
     }
 
@@ -49,61 +63,145 @@ object CallSession {
         return prefs!!
     }
 
-    fun recorderStatus(): RecordingStatus? = recorder?.status
+    @Synchronized
+    fun attachService(inCallService: InCallService) {
+        service = inCallService
+        bind(inCallService)
+    }
 
     @Synchronized
-    fun setCurrentCall(call: Call?) {
-        if (currentCall === call) {
-            listener?.invoke()
+    fun detachService(inCallService: InCallService) {
+        if (service === inCallService) service = null
+    }
+
+    @Synchronized
+    fun onCallAdded(call: Call) {
+        if (calls.contains(call)) {
+            notifyChangedLocked()
             return
         }
-        callbackCall?.unregisterCallback(callCallback)
-        callbackCall = null
-        currentCall = call
-        if (call != null) {
-            call.registerCallback(callCallback)
-            callbackCall = call
-            handleState(call, call.state)
-        } else {
-            cleanupCall()
+        val callback = object : Call.Callback() {
+            override fun onStateChanged(c: Call, state: Int) {
+                synchronized(this@CallSession) {
+                    if (state == Call.STATE_DISCONNECTED) {
+                        proximity?.release()
+                    }
+                    applyProximityLocked()
+                    notifyChangedLocked()
+                }
+            }
+
+            override fun onDetailsChanged(c: Call, details: Call.Details) {
+                synchronized(this@CallSession) { notifyChangedLocked() }
+            }
         }
+        callbacks[call] = callback
+        call.registerCallback(callback)
+        calls.add(call)
+        applyProximityLocked()
+        notifyChangedLocked()
+    }
+
+    @Synchronized
+    fun onCallRemoved(call: Call) {
+        callbacks.remove(call)?.let { call.unregisterCallback(it) }
+        calls.remove(call)
+        if (calls.isEmpty()) {
+            proximity?.release()
+            audioState = null
+        }
+        notifyChangedLocked()
+    }
+
+    @Synchronized
+    fun onAudioStateChanged(state: CallAudioState?) {
+        audioState = state
         listener?.invoke()
     }
 
-    fun startRecording(): RecordingStatus? = recorder?.start()
+    // -- Actions, all routed through Telecom; failures are silent no-ops
+    //    because the next state callback redraws the truth. -------------
 
-    fun stopRecording(): RecordingStatus? = recorder?.stopIfRecording()
+    fun answer(call: Call? = currentCall) {
+        try {
+            call?.answer(VideoProfile.STATE_AUDIO_ONLY)
+        } catch (_: RuntimeException) {
+        }
+    }
 
-    fun isRecording(): Boolean = recorder?.isRecording == true
+    /** Reject a ringing call, disconnect anything else. */
+    fun rejectOrEnd(call: Call? = currentCall) {
+        try {
+            if (call?.state == Call.STATE_RINGING) {
+                call.reject(false, null)
+            } else {
+                call?.disconnect()
+            }
+        } catch (_: RuntimeException) {
+        }
+    }
 
-    /** Re-applies the proximity setting immediately (e.g. toggled mid-call). */
+    fun toggleHold(call: Call? = currentCall) {
+        try {
+            when (call?.state) {
+                Call.STATE_ACTIVE -> call.hold()
+                Call.STATE_HOLDING -> call.unhold()
+                else -> Unit
+            }
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    fun setMuted(muted: Boolean) {
+        try {
+            service?.setMuted(muted)
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    fun setAudioRoute(route: Int) {
+        try {
+            service?.setAudioRoute(route)
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    /** Re-applies the proximity setting immediately (toggled mid-call). */
     @Synchronized
     fun applyProximityForCurrentCall(context: Context) {
         bind(context)
-        if (currentCall?.state == Call.STATE_ACTIVE) {
+        applyProximityLocked()
+    }
+
+    private fun pickCurrentLocked(): Call? {
+        if (calls.isEmpty()) return null
+        val priority = listOf(
+            Call.STATE_RINGING,
+            Call.STATE_ACTIVE,
+            Call.STATE_DIALING,
+            Call.STATE_CONNECTING,
+            Call.STATE_NEW,
+            Call.STATE_HOLDING,
+            Call.STATE_DISCONNECTING
+        )
+        for (state in priority) {
+            calls.firstOrNull { it.state == state }?.let { return it }
+        }
+        return calls.first()
+    }
+
+    private fun applyProximityLocked() {
+        val anyActive = calls.any { it.state == Call.STATE_ACTIVE }
+        if (anyActive) {
             proximity?.applyForActiveCall(prefs?.disableProximityScreenOff == true)
         }
     }
 
-    private fun handleState(call: Call, state: Int) {
-        if (currentCall !== call) return
-        when (state) {
-            Call.STATE_ACTIVE -> {
-                proximity?.applyForActiveCall(
-                    prefs?.disableProximityScreenOff == true
-                )
-                // No recording auto-start: recording has no UI/code in this
-                // revision (Pachat seq 288), so nothing starts it here.
-            }
-            Call.STATE_DISCONNECTED -> cleanupCall()
-            else -> Unit
+    private fun notifyChangedLocked() {
+        val ctx = appContext
+        if (ctx != null) {
+            CallNotification.update(ctx, pickCurrentLocked())
         }
         listener?.invoke()
-    }
-
-
-    private fun cleanupCall() {
-        recorder?.stopIfRecording()
-        proximity?.release()
     }
 }

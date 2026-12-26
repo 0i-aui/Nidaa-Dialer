@@ -2,138 +2,931 @@ package com.ahmedsameh.realm3dialer
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.Cursor
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.CallLog
+import android.provider.ContactsContract
 import android.provider.Settings
-import android.app.role.RoleManager
 import android.telecom.InCallService
 import android.telecom.TelecomManager
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Dialpad + MVP settings: explicit Arabic RTL screens after Cue's UI
- * review (Pachat seq 287) and Muse's seq 288 batch, pending Instinct's
- * quick re-review of that diff. No recording UI exists in this revision.
+ * One UI-spirited dialer shell (Ahmed, seq 363; Cue spec, seq 390):
+ * big collapsing title, bottom tabs — لوحة المفاتيح / الأخيرة / جهات
+ * الاتصال — rounded cards, green call button, Arabic RTL with numbers
+ * kept LTR, light/dark following the system. Original styling in that
+ * spirit; no Samsung assets.
+ *
+ * Built with framework Views only: light on the Realme 3 / API 29 target
+ * and no extra dependencies. Diagnostics live in a collapsible card so
+ * the dialpad stays the main surface.
  */
 class MainActivity : Activity() {
 
     private lateinit var prefs: DialPrefs
+    private lateinit var titleText: TextView
+    private lateinit var setupCard: LinearLayout
+    private lateinit var setupText: TextView
     private lateinit var numberInput: EditText
-    private lateinit var defaultDialerStatus: TextView
-    private lateinit var roleDiagnosticStatus: TextView
-    private lateinit var permissionsStatus: TextView
-    private lateinit var proximityStatus: TextView
+    private lateinit var simButton: Button
     private lateinit var messageStatus: TextView
+    private lateinit var diagnosticsText: TextView
     private lateinit var proximitySwitch: Switch
+
+    private val panels = mutableMapOf<Int, View>()
+    private val tabButtons = mutableMapOf<Int, Button>()
+    private var activeTab = TAB_DIALPAD
+
+    private lateinit var recentsList: ListView
+    private lateinit var recentsEmpty: TextView
+    private lateinit var contactsList: ListView
+    private lateinit var contactsEmpty: TextView
+    private lateinit var contactsSearch: EditText
+
+    private var sims: List<SimAccount> = emptyList()
+    private var selectedSim: SimAccount? = null
+    private var recentsAsked = false
+    private var contactsAsked = false
+    private var allContacts: List<ContactRow> = emptyList()
+
+    data class RecentRow(
+        val name: String?,
+        val number: String,
+        val type: Int,
+        val dateMillis: Long,
+        val durationSeconds: Long,
+        val simLabel: String?
+    )
+
+    data class ContactRow(val name: String, val number: String)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
         CallSession.bind(this)
         prefs = DialPrefs(this)
+        setContentView(buildShell())
+        handleDialIntent(intent)
+        refreshSetup()
+        refreshSims()
+    }
 
-        numberInput = findViewById(R.id.number_input)
-        defaultDialerStatus = findViewById(R.id.default_dialer_status)
-        roleDiagnosticStatus = findViewById(R.id.role_diagnostic_status)
-        permissionsStatus = findViewById(R.id.permissions_status)
-        proximityStatus = findViewById(R.id.proximity_status)
-        messageStatus = findViewById(R.id.message_status)
-        proximitySwitch = findViewById(R.id.proximity_switch)
-
-        val dialKeys = listOf(
-            R.id.key_1 to "1", R.id.key_2 to "2", R.id.key_3 to "3",
-            R.id.key_4 to "4", R.id.key_5 to "5", R.id.key_6 to "6",
-            R.id.key_7 to "7", R.id.key_8 to "8", R.id.key_9 to "9",
-            R.id.key_star to "*", R.id.key_0 to "0", R.id.key_hash to "#"
-        )
-        dialKeys.forEach { (id, digit) ->
-            findViewById<Button>(id).setOnClickListener { appendDigit(digit) }
-        }
-        findViewById<Button>(R.id.backspace_button).setOnClickListener {
-            val text = numberInput.text.toString()
-            if (text.isNotEmpty()) numberInput.setText(text.dropLast(1))
-            numberInput.setSelection(numberInput.text.length)
-        }
-        findViewById<Button>(R.id.call_button).setOnClickListener {
-            val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
-            messageStatus.text = if (NumberSanitizer.isDialable(sanitized)) {
-                TelecomHelper.placeCall(this, sanitized)
-            } else {
-                "اكتب رقمًا أولًا ثم اضغط اتصال."
-            }
-        }
-        findViewById<Button>(R.id.request_default_button).setOnClickListener {
-            requestDefaultDialer()
-        }
-        findViewById<Button>(R.id.request_permissions_button).setOnClickListener {
-            requestRuntimePermissions()
-        }
-        proximitySwitch.setOnCheckedChangeListener { _, checked ->
-            prefs.disableProximityScreenOff = checked
-            CallSession.applyProximityForCurrentCall(this)
-            refreshAll()
-        }
-        proximitySwitch.isChecked = prefs.disableProximityScreenOff
-        // Recording has no UI and no code in this revision (Pachat seq 288):
-        // clear any legacy toggle-on preference so nothing can auto-start it.
-        prefs.experimentalRecordingEnabled = false
-
-        // ACTION_DIAL / tel: intents prefill the pad instead of calling directly.
-        intent?.data?.schemeSpecificPart?.let { incoming ->
-            numberInput.setText(NumberSanitizer.sanitize(incoming))
-        }
-        refreshAll()
-        // Visible-from-launch diagnostic (Pachat seq 311/314): the old
-        // failure texts went to messageStatus below the dialpad, so a
-        // failed ROLE_DIALER request looked completely silent on device.
-        setRoleDiagnostic(
-            if (TelecomHelper.isDefaultDialer(this)) {
-                "التطبيق هو تطبيق الاتصال الافتراضي ✅"
-            } else {
-                "التطبيق ليس افتراضيًا بعد. اضغط زر التعيين بالأعلى، وانسخ أي نص يظهر هنا لو حصل فشل."
-            } + "\n" + roleSnapshot("تشخيص الجهاز والدور:")
-        )
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDialIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshAll()
+        refreshSetup()
+        refreshSims()
+        if (activeTab == TAB_RECENTS) loadRecents()
+        if (activeTab == TAB_CONTACTS) loadContacts()
+    }
+
+    private fun handleDialIntent(intent: Intent?) {
+        // ACTION_DIAL / tel: intents prefill the pad instead of calling.
+        val incoming = intent?.data?.schemeSpecificPart ?: return
+        if (::numberInput.isInitialized) {
+            numberInput.setText(NumberSanitizer.sanitize(incoming))
+            numberInput.setSelection(numberInput.text.length)
+            showTab(TAB_DIALPAD)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Shell
+    // ------------------------------------------------------------------
+
+    private fun buildShell(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(color(R.color.surface))
+        }
+
+        titleText = TextView(this).apply {
+            text = "الهاتف"
+            textSize = 34f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(color(R.color.on_surface))
+            setPadding(dp(24), dp(28), dp(24), dp(8))
+        }
+        root.addView(titleText)
+
+        val content = FrameLayout(this)
+        root.addView(
+            content,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        panels[TAB_DIALPAD] = buildDialpadPanel()
+        panels[TAB_RECENTS] = buildRecentsPanel()
+        panels[TAB_CONTACTS] = buildContactsPanel()
+        panels.values.forEach { panel ->
+            panel.visibility = View.GONE
+            content.addView(
+                panel,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        root.addView(buildBottomNav())
+        showTab(TAB_DIALPAD)
+        return root
+    }
+
+    private fun buildBottomNav(): View {
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(color(R.color.surface_variant))
+            setPadding(dp(8), dp(6), dp(8), dp(10))
+        }
+        val tabs = listOf(
+            TAB_DIALPAD to "لوحة المفاتيح",
+            TAB_RECENTS to "الأخيرة",
+            TAB_CONTACTS to "جهات الاتصال"
+        )
+        tabs.forEach { (tab, label) ->
+            val button = Button(this).apply {
+                text = label
+                textSize = 15f
+                isAllCaps = false
+                background = rounded(color(R.color.surface_variant), 24)
+                contentDescription = label
+                setOnClickListener { showTab(tab) }
+            }
+            tabButtons[tab] = button
+            nav.addView(
+                button,
+                LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
+                }
+            )
+        }
+        return nav
+    }
+
+    private fun showTab(tab: Int) {
+        activeTab = tab
+        panels.forEach { (key, panel) ->
+            panel.visibility = if (key == tab) View.VISIBLE else View.GONE
+        }
+        tabButtons.forEach { (key, button) ->
+            val active = key == tab
+            button.setTextColor(
+                color(if (active) R.color.accent else R.color.on_surface_variant)
+            )
+            button.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            button.background = rounded(
+                color(if (active) R.color.accent_container else R.color.surface_variant),
+                24
+            )
+        }
+        titleText.text = when (tab) {
+            TAB_RECENTS -> "الأخيرة"
+            TAB_CONTACTS -> "جهات الاتصال"
+            else -> "الهاتف"
+        }
+        when (tab) {
+            TAB_RECENTS -> loadRecents()
+            TAB_CONTACTS -> loadContacts()
+        }
+    }
+
+    /** Big title shrinks toward a top bar as the panel scrolls (One UI). */
+    private fun collapsing(scrollView: ScrollView) {
+        scrollView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            val fraction = (scrollY / dp(120).toFloat()).coerceIn(0f, 1f)
+            titleText.textSize = 34f - 12f * fraction
+            titleText.setPadding(
+                dp(24), (dp(28) - dp(14) * fraction).toInt(), dp(24), dp(8)
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dialpad panel
+    // ------------------------------------------------------------------
+
+    private fun buildDialpadPanel(): View {
+        val scroll = ScrollView(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isFillViewport = true
+        }
+        collapsing(scroll)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(20), dp(4), dp(20), dp(20))
+        }
+        scroll.addView(column)
+
+        setupCard = card()
+        setupText = bodyText("")
+        setupCard.addView(setupText)
+        setupCard.addView(actionButton("تعيين التطبيق كتطبيق اتصال افتراضي") {
+            requestDefaultDialer()
+        })
+        setupCard.addView(actionButton("طلب صلاحيات الاتصال") {
+            requestCorePermissions()
+        })
+        column.addView(setupCard)
+
+        numberInput = EditText(this).apply {
+            hint = "رقم الهاتف"
+            textSize = 30f
+            gravity = Gravity.CENTER
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            textDirection = View.TEXT_DIRECTION_LTR
+            background = null
+            contentDescription = "رقم الهاتف"
+            setTextColor(color(R.color.on_surface))
+            setHintTextColor(color(R.color.on_surface_variant))
+        }
+        column.addView(
+            numberInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72)
+            ).apply { topMargin = dp(12) }
+        )
+
+        simButton = Button(this).apply {
+            textSize = 15f
+            isAllCaps = false
+            background = rounded(color(R.color.surface_variant), 24)
+            setTextColor(color(R.color.on_surface))
+            contentDescription = "اختيار شريحة الاتصال"
+            setOnClickListener { pickSim() }
+        }
+        column.addView(
+            simButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            }
+        )
+
+        val keys = listOf(
+            "1" to "", "2" to "ABC", "3" to "DEF",
+            "4" to "GHI", "5" to "JKL", "6" to "MNO",
+            "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
+            "*" to "", "0" to "+", "#" to ""
+        )
+        keys.chunked(3).forEach { rowKeys ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+            }
+            rowKeys.forEach { (digit, letters) ->
+                val key = Button(this).apply {
+                    text = if (letters.isEmpty()) digit else "$digit\n$letters"
+                    textSize = 24f
+                    isAllCaps = false
+                    background = rounded(color(R.color.surface), 36)
+                    setTextColor(color(R.color.on_surface))
+                    contentDescription = when (digit) {
+                        "*" -> "نجمة"
+                        "#" -> "علامة شباك"
+                        else -> "رقم $digit"
+                    }
+                    setOnClickListener { appendDigit(digit) }
+                    setOnLongClickListener {
+                        if (digit == "0") {
+                            appendDigit("+")
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+                row.addView(
+                    key,
+                    LinearLayout.LayoutParams(0, dp(72), 1f).apply {
+                        marginStart = dp(6)
+                        marginEnd = dp(6)
+                        topMargin = dp(4)
+                        bottomMargin = dp(4)
+                    }
+                )
+            }
+            column.addView(row)
+        }
+
+        val callRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backspace = Button(this).apply {
+            text = "مسح"
+            textSize = 16f
+            isAllCaps = false
+            background = rounded(color(R.color.surface_variant), 36)
+            setTextColor(color(R.color.on_surface))
+            contentDescription = "مسح الحرف الأخير"
+            setOnClickListener {
+                val text = numberInput.text.toString()
+                if (text.isNotEmpty()) numberInput.setText(text.dropLast(1))
+                numberInput.setSelection(numberInput.text.length)
+            }
+            setOnLongClickListener {
+                numberInput.setText("")
+                true
+            }
+        }
+        callRow.addView(backspace, LinearLayout.LayoutParams(0, dp(64), 1f))
+        val callButton = Button(this).apply {
+            text = "اتصال"
+            textSize = 18f
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            background = rounded(color(R.color.call_green), 36)
+            setTextColor(0xFFFFFFFF.toInt())
+            contentDescription = "اتصال بالرقم"
+            setOnClickListener { placeCallFromPad() }
+        }
+        callRow.addView(
+            callButton,
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+                marginStart = dp(12)
+            }
+        )
+        column.addView(
+            callRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        )
+
+        messageStatus = bodyText("")
+        column.addView(messageStatus)
+
+        val settingsCard = card()
+        proximitySwitch = Switch(this).apply {
+            text = "الشاشة تفضل شغالة أثناء المكالمة"
+            textSize = 16f
+            setTextColor(color(R.color.on_surface))
+            isChecked = prefs.disableProximityScreenOff
+            setOnCheckedChangeListener { _, checked ->
+                prefs.disableProximityScreenOff = checked
+                CallSession.applyProximityForCurrentCall(this@MainActivity)
+            }
+        }
+        settingsCard.addView(proximitySwitch)
+        val diagnosticsToggle = actionButton("التشخيص") {
+            diagnosticsText.visibility =
+                if (diagnosticsText.visibility == View.VISIBLE) View.GONE
+                else View.VISIBLE
+            if (diagnosticsText.visibility == View.VISIBLE) {
+                diagnosticsText.text = diagnostics()
+            }
+        }
+        settingsCard.addView(diagnosticsToggle)
+        diagnosticsText = bodyText("").apply {
+            visibility = View.GONE
+            setTextIsSelectable(true)
+            textSize = 13f
+        }
+        settingsCard.addView(diagnosticsText)
+        column.addView(settingsCard)
+
+        return scroll
+    }
+
+    private fun appendDigit(digit: String) {
+        // "+" only makes sense at the start; NumberSanitizer enforces it too.
+        if (digit == "+" && numberInput.text.isNotEmpty()) return
+        numberInput.append(digit)
+        numberInput.setSelection(numberInput.text.length)
+    }
+
+    private fun placeCallFromPad() {
+        val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
+        messageStatus.text = if (NumberSanitizer.isDialable(sanitized)) {
+            TelecomHelper.placeCall(this, sanitized, selectedSim)
+        } else {
+            "اكتب رقمًا أولًا ثم اضغط اتصال."
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // SIM selection (saved default, switchable any time — seq 360)
+    // ------------------------------------------------------------------
+
+    private fun refreshSims() {
+        if (!::simButton.isInitialized) return
+        sims = TelecomHelper.simAccounts(this)
+        val choice = SimSelection.choose(prefs.selectedSimKey, sims.map { it.key })
+        selectedSim = sims.firstOrNull { it.key == choice.key }
+        if (choice.savedChoiceGone && selectedSim != null) {
+            prefs.selectedSimKey = selectedSim!!.key
+            messageStatus.text =
+                "الشريحة المحفوظة لم تعد متاحة؛ الاختيار الحالي ${selectedSim!!.label}."
+        }
+        simButton.visibility = if (sims.isEmpty()) View.GONE else View.VISIBLE
+        simButton.text = when {
+            sims.isEmpty() -> ""
+            sims.size == 1 -> "الشريحة: ${sims.first().label}"
+            else -> "الاتصال عبر: ${selectedSim?.label ?: "النظام"} ▾"
+        }
+        simButton.isEnabled = sims.size > 1
+    }
+
+    private fun pickSim() {
+        if (sims.size < 2) return
+        val labels = sims.map { it.label }.toTypedArray()
+        val checked = sims.indexOfFirst { it.key == selectedSim?.key }
+        AlertDialog.Builder(this)
+            .setTitle("الاتصال عبر")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                selectedSim = sims[which]
+                prefs.selectedSimKey = sims[which].key
+                refreshSims()
+                dialog.dismiss()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // ------------------------------------------------------------------
+    // Recents: the whole device call log (Ahmed, seq 409), read-only,
+    // requested only when this tab opens and after the dialer role.
+    // ------------------------------------------------------------------
+
+    private fun buildRecentsPanel(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+        }
+        recentsEmpty = bodyText("")
+        column.addView(recentsEmpty)
+        recentsList = ListView(this).apply {
+            divider = null
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        column.addView(
+            recentsList,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        return column
+    }
+
+    private fun loadRecents() {
+        if (!::recentsList.isInitialized) return
+        if (!TelecomHelper.isDefaultDialer(this)) {
+            recentsEmpty.text =
+                "عيّن «متصل» كتطبيق الاتصال الافتراضي أولًا عشان سجل المكالمات يظهر هنا."
+            recentsList.adapter = null
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            recentsEmpty.text =
+                "«الأخيرة» تعرض سجل مكالمات الجهاز كله. الصلاحية للقراءة فقط، " +
+                    "ولا تُنسخ أي بيانات ولا تُرفع."
+            recentsList.adapter = null
+            if (!recentsAsked) {
+                recentsAsked = true
+                requestPermissions(
+                    arrayOf(Manifest.permission.READ_CALL_LOG),
+                    REQUEST_CALL_LOG
+                )
+            }
+            return
+        }
+        recentsEmpty.text = "جارٍ تحميل سجل المكالمات…"
+        Thread {
+            val rows = queryRecents()
+            runOnUiThread {
+                recentsEmpty.text = if (rows.isEmpty()) {
+                    "لا توجد مكالمات في السجل بعد."
+                } else {
+                    ""
+                }
+                recentsList.adapter = RecentAdapter(rows)
+            }
+        }.start()
+    }
+
+    private fun queryRecents(): List<RecentRow> {
+        val accountLabels = sims.associate { it.handle.id to it.label }
+        val rows = mutableListOf<RecentRow>()
+        try {
+            contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(
+                    CallLog.Calls.NUMBER,
+                    CallLog.Calls.CACHED_NAME,
+                    CallLog.Calls.TYPE,
+                    CallLog.Calls.DATE,
+                    CallLog.Calls.DURATION,
+                    CallLog.Calls.PHONE_ACCOUNT_ID
+                ),
+                null,
+                null,
+                CallLog.Calls.DATE + " DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext() && rows.size < 200) {
+                    rows.add(
+                        RecentRow(
+                            name = cursor.stringOrNull(1),
+                            number = cursor.stringOrNull(0) ?: "",
+                            type = cursor.getInt(2),
+                            dateMillis = cursor.getLong(3),
+                            durationSeconds = cursor.getLong(4),
+                            simLabel = cursor.stringOrNull(5)
+                                ?.let { accountLabels[it] }
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // Permission revoked mid-read etc.: show the empty state.
+        }
+        return rows
+    }
+
+    private inner class RecentAdapter(
+        private val rows: List<RecentRow>
+    ) : BaseAdapter() {
+        override fun getCount(): Int = rows.size
+        override fun getItem(position: Int): RecentRow = rows[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = rows[position]
+            val cardView = card()
+            val typeLabel = when (row.type) {
+                CallLog.Calls.INCOMING_TYPE -> "واردة"
+                CallLog.Calls.OUTGOING_TYPE -> "صادرة"
+                CallLog.Calls.MISSED_TYPE -> "فائتة"
+                CallLog.Calls.REJECTED_TYPE -> "مرفوضة"
+                CallLog.Calls.BLOCKED_TYPE -> "محظورة"
+                else -> "مكالمة"
+            }
+            val whenText = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
+                .format(Date(row.dateMillis))
+            val duration = if (row.durationSeconds > 0) {
+                " • " + CallDuration.format(row.durationSeconds * 1000L)
+            } else {
+                ""
+            }
+            val sim = row.simLabel?.let { " • $it" } ?: ""
+            val title = bodyText(row.name ?: row.number).apply {
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                if (row.type == CallLog.Calls.MISSED_TYPE) {
+                    setTextColor(color(R.color.call_red))
+                }
+            }
+            cardView.addView(title)
+            cardView.addView(
+                bodyText("$typeLabel • $whenText$duration$sim").apply {
+                    textSize = 14f
+                    setTextColor(color(R.color.on_surface_variant))
+                }
+            )
+            if (row.name != null) {
+                cardView.addView(
+                    bodyText(row.number).apply {
+                        textSize = 14f
+                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                        textDirection = View.TEXT_DIRECTION_LTR
+                        setTextColor(color(R.color.on_surface_variant))
+                    }
+                )
+            }
+            cardView.setOnClickListener {
+                numberInput.setText(NumberSanitizer.sanitize(row.number))
+                numberInput.setSelection(numberInput.text.length)
+                showTab(TAB_DIALPAD)
+            }
+            cardView.contentDescription =
+                "${row.name ?: row.number}، $typeLabel، $whenText"
+            return cardView
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Contacts: read-only, permission only when this tab opens.
+    // ------------------------------------------------------------------
+
+    private fun buildContactsPanel(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+        }
+        contactsSearch = EditText(this).apply {
+            hint = "بحث في جهات الاتصال"
+            textSize = 16f
+            background = rounded(color(R.color.surface_variant), 24)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextColor(color(R.color.on_surface))
+            setHintTextColor(color(R.color.on_surface_variant))
+            contentDescription = "بحث في جهات الاتصال"
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) = filterContacts()
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) = Unit
+
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) = Unit
+            })
+        }
+        column.addView(contactsSearch)
+        contactsEmpty = bodyText("")
+        column.addView(contactsEmpty)
+        contactsList = ListView(this).apply {
+            divider = null
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        column.addView(
+            contactsList,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        return column
+    }
+
+    private fun loadContacts() {
+        if (!::contactsList.isInitialized) return
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            contactsEmpty.text =
+                "جهات الاتصال للقراءة فقط عشان تتصل منها؛ لا تعديل ولا تصدير."
+            contactsList.adapter = null
+            if (!contactsAsked) {
+                contactsAsked = true
+                requestPermissions(
+                    arrayOf(Manifest.permission.READ_CONTACTS),
+                    REQUEST_CONTACTS
+                )
+            }
+            return
+        }
+        if (allContacts.isNotEmpty()) {
+            filterContacts()
+            return
+        }
+        contactsEmpty.text = "جارٍ تحميل جهات الاتصال…"
+        Thread {
+            val rows = queryContacts()
+            runOnUiThread {
+                allContacts = rows
+                filterContacts()
+            }
+        }.start()
+    }
+
+    private fun queryContacts(): List<ContactRow> {
+        val rows = mutableListOf<ContactRow>()
+        try {
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext() && rows.size < 1000) {
+                    val name = cursor.stringOrNull(0) ?: continue
+                    val number = cursor.stringOrNull(1) ?: continue
+                    rows.add(ContactRow(name, number))
+                }
+            }
+        } catch (_: Exception) {
+            // Show the empty state rather than crashing on a revoked grant.
+        }
+        return rows
+    }
+
+    private fun filterContacts() {
+        if (!::contactsList.isInitialized) return
+        val query = contactsSearch.text.toString().trim()
+        val filtered = if (query.isEmpty()) {
+            allContacts
+        } else {
+            allContacts.filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.number.contains(query)
+            }
+        }
+        contactsEmpty.text = when {
+            allContacts.isEmpty() -> "لا توجد جهات اتصال بأرقام."
+            filtered.isEmpty() -> "لا نتائج للبحث."
+            else -> ""
+        }
+        contactsList.adapter = ContactAdapter(filtered)
+    }
+
+    private inner class ContactAdapter(
+        private val rows: List<ContactRow>
+    ) : BaseAdapter() {
+        override fun getCount(): Int = rows.size
+        override fun getItem(position: Int): ContactRow = rows[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = rows[position]
+            val cardView = card()
+            val line = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val avatar = TextView(this@MainActivity).apply {
+                text = row.name.trim().take(1)
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(0xFFFFFFFF.toInt())
+                background = rounded(color(R.color.accent), 28)
+            }
+            line.addView(avatar, LinearLayout.LayoutParams(dp(56), dp(56)))
+            val texts = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            texts.addView(
+                bodyText(row.name).apply {
+                    textSize = 17f
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+            )
+            texts.addView(
+                bodyText(row.number).apply {
+                    textSize = 14f
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    setTextColor(color(R.color.on_surface_variant))
+                }
+            )
+            line.addView(
+                texts,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { marginStart = dp(12) }
+            )
+            cardView.addView(line)
+            cardView.setOnClickListener {
+                numberInput.setText(NumberSanitizer.sanitize(row.number))
+                numberInput.setSelection(numberInput.text.length)
+                showTab(TAB_DIALPAD)
+            }
+            cardView.contentDescription = "${row.name}، ${row.number}"
+            return cardView
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Setup card, role request, permissions, diagnostics
+    // ------------------------------------------------------------------
+
+    private fun refreshSetup() {
+        if (!::setupCard.isInitialized) return
+        val isDefault = TelecomHelper.isDefaultDialer(this)
+        val missing = corePermissions().filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        setupCard.visibility =
+            if (isDefault && missing.isEmpty()) View.GONE else View.VISIBLE
+        setupText.text = buildString {
+            if (!isDefault) {
+                append("«متصل» ليس تطبيق الاتصال الافتراضي بعد. ")
+            }
+            if (missing.isNotEmpty()) {
+                append("صلاحيات الاتصال غير مكتملة. ")
+            }
+            append("عيّن الافتراضي وامنح الصلاحيات عشان الاتصال يشتغل من هنا.")
+        }
+    }
+
+    private fun corePermissions(): List<String> = listOf(
+        Manifest.permission.ANSWER_PHONE_CALLS,
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.READ_PHONE_STATE
+    )
+
+    private fun requestCorePermissions() {
+        val missing = corePermissions().filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            messageStatus.text = "كل صلاحيات الاتصال ممنوحة أصلًا."
+            refreshSetup()
+            return
+        }
+        requestPermissions(missing.toTypedArray(), REQUEST_PERMISSIONS)
+    }
+
+    private fun requestDefaultDialer() {
+        if (TelecomHelper.isDefaultDialer(this)) {
+            messageStatus.text = "التطبيق هو تطبيق الاتصال الافتراضي أصلًا ✅"
+            refreshSetup()
+            return
+        }
+        val roleManager = getSystemService(RoleManager::class.java)
+        if (roleManager == null ||
+            !roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)
+        ) {
+            openDefaultAppsSettings()
+            return
+        }
+        try {
+            // Launch directly, never gated on resolveActivity (seq 322).
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER),
+                REQUEST_ROLE
+            )
+        } catch (_: Exception) {
+            openDefaultAppsSettings()
+        }
+    }
+
+    private fun openDefaultAppsSettings() {
+        val candidates = listOf(
+            Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+                putExtra(
+                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                    packageName
+                )
+            },
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_ROLE_FALLBACK)
+                return
+            } catch (_: Exception) {
+                // Try the next candidate.
+            }
+        }
+        messageStatus.text =
+            "تعذّر فتح طلب تعيين الافتراضي؛ افتح الإعدادات > التطبيقات الافتراضية واختار «متصل»."
     }
 
     @Deprecated("Legacy result API is used deliberately with framework Activities")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_ROLE || requestCode == REQUEST_ROLE_FALLBACK) {
-            val source = if (requestCode == REQUEST_ROLE) {
-                "طلب ROLE_DIALER من النظام"
+            messageStatus.text = if (TelecomHelper.isDefaultDialer(this)) {
+                "تم تعيين التطبيق كتطبيق اتصال افتراضي ✅"
             } else {
-                "إعدادات التطبيقات الافتراضية"
+                "لم يُعيَّن التطبيق كافتراضي بعد (النتيجة: " +
+                    (if (resultCode == RESULT_OK) "RESULT_OK" else "RESULT_CANCELED") +
+                    "). افتح «التشخيص» بالأسفل وانسخ النص لو تكرر."
             }
-            val resultName = when (resultCode) {
-                Activity.RESULT_OK -> "RESULT_OK (-1)"
-                Activity.RESULT_CANCELED -> "RESULT_CANCELED (0)"
-                else -> "resultCode=$resultCode"
-            }
-            val held = TelecomHelper.isDefaultDialer(this)
-            val text = if (held) {
-                "تم تعيين التطبيق كتطبيق اتصال افتراضي ✅\n" +
-                    "رجع من $source بـ$resultName.\n" +
-                    roleSnapshot("التشخيص بعد الرجوع:")
-            } else {
-                "لم يُعيَّن التطبيق كافتراضي بعد.\n" +
-                    "رجع من $source بـ$resultName من غير ما دور الاتصال يتسجل. " +
-                    "هذا النص كان يضيع أسفل الشاشة قبل الإصلاح (Pachat seq 311/314)؛ " +
-                    "الآن يظهر هنا تحت الزر مباشرة — انسخه وابعه في Pachat لو تكرر.\n" +
-                    roleSnapshot("التشخيص بعد الرجوع:")
-            }
-            setRoleDiagnostic(text)
-            refreshAll()
+            refreshSetup()
+            refreshSims()
         }
     }
 
@@ -143,263 +936,131 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_PERMISSIONS) {
-            messageStatus.text = "تم تحديث حالة الصلاحيات بالأسفل."
-            refreshAll()
+        when (requestCode) {
+            REQUEST_PERMISSIONS -> {
+                refreshSetup()
+                refreshSims()
+            }
+            REQUEST_CALL_LOG -> loadRecents()
+            REQUEST_CONTACTS -> loadContacts()
         }
-    }
-
-    private fun appendDigit(digit: String) {
-        numberInput.append(digit)
-        numberInput.setSelection(numberInput.text.length)
     }
 
     /**
-     * Writes role-request outcomes to the banner directly under the
-     * "set as default" button (top of the screen), mirroring to the
-     * bottom messageStatus. Before this fix (Pachat seq 311/314) every
-     * branch wrote only to messageStatus far below the dialpad, so on
-     * device a failed/cancelled RoleManager request looked silent:
-     * no early return happens unless already held, but the success,
-     * cancellation and exception texts were all off-screen.
+     * On-screen diagnostics only (seq 322): includes device model/build,
+     * so it is never written to Logcat; the user copies it voluntarily.
      */
-    private fun setRoleDiagnostic(text: String) {
-        if (::roleDiagnosticStatus.isInitialized) {
-            roleDiagnosticStatus.text = text
-        }
-        if (::messageStatus.isInitialized) {
-            messageStatus.text = text
-        }
-        // No Logcat here (Pachat seq 322): the full snapshot includes
-        // device model/build, so it stays on-screen only and the user
-        // copies it voluntarily; nothing is written to logs automatically.
-    }
-
-    private fun roleSnapshot(label: String): String {
+    private fun diagnostics(): String {
         val roleManager = getSystemService(RoleManager::class.java)
         val telecomManager = getSystemService(TelecomManager::class.java)
         fun safe(block: () -> Any?): String = try {
             block().toString()
         } catch (e: Exception) {
-            "خطأ ${e.javaClass.simpleName}: ${e.message}"
+            "خطأ ${e.javaClass.simpleName}"
         }
-        val dialHandlers = safe {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:123"))
-            packageManager
-                .queryIntentActivities(dialIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                .count { it.activityInfo.packageName == packageName }
+        val bareDial = safe {
+            packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_DIAL), PackageManager.MATCH_DEFAULT_ONLY
+            ).count { it.activityInfo.packageName == packageName }
         }
-        // Bare ACTION_DIAL (no data/empty scheme): the first required
-        // component DefaultDialerManager looks up. Counting only the tel
-        // variant hid the missing filter behind a reassuring 1/1
-        // (Pachat seq 342/344).
-        val bareDialHandlers = safe {
-            val bareDialIntent = Intent(Intent.ACTION_DIAL)
-            packageManager
-                .queryIntentActivities(bareDialIntent, PackageManager.MATCH_DEFAULT_ONLY)
-                .count { it.activityInfo.packageName == packageName }
+        val telDial = safe {
+            packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_DIAL, Uri.parse("tel:123")),
+                PackageManager.MATCH_DEFAULT_ONLY
+            ).count { it.activityInfo.packageName == packageName }
         }
         val inCallServices = safe {
-            packageManager
-                .queryIntentServices(
-                    Intent(InCallService.SERVICE_INTERFACE), 0
-                )
-                .count { it.serviceInfo.packageName == packageName }
+            packageManager.queryIntentServices(
+                Intent(InCallService.SERVICE_INTERFACE), 0
+            ).count { it.serviceInfo.packageName == packageName }
         }
         val version = safe {
             val info = packageManager.getPackageInfo(packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
         }
-        return label +
-            "\nAndroid: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
-            " | ${Build.MANUFACTURER} ${Build.MODEL} | incremental ${Build.VERSION.INCREMENTAL}" +
-            "\nنسخة التطبيق: $version | الحزمة: $packageName" +
-            "\nRoleManager: ${if (roleManager == null) "غير متاح (null)" else "متاح"}" +
-            " | isRoleAvailable(ROLE_DIALER)=" +
-            (if (roleManager == null) "—" else safe { roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) }) +
+        val promoted = when (prefs.promotedNotificationsAllowed) {
+            true -> "مسموح (Live Update/Now Bar ممكن)"
+            false -> "غير مسموح؛ الإشعار العادي شغال"
+            null -> "لم يُفحص بعد (يُفحص على API 36+ أثناء مكالمة)"
+        }
+        return "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+            " | ${Build.MANUFACTURER} ${Build.MODEL}" +
+            "\nنسخة التطبيق: $version" +
+            "\nisRoleAvailable(ROLE_DIALER)=" +
+            (if (roleManager == null) "—"
+            else safe { roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) }) +
             " | isRoleHeld=" +
-            (if (roleManager == null) "—" else safe { roleManager.isRoleHeld(RoleManager.ROLE_DIALER) }) +
+            (if (roleManager == null) "—"
+            else safe { roleManager.isRoleHeld(RoleManager.ROLE_DIALER) }) +
             "\ndefaultDialerPackage=" + safe { telecomManager?.defaultDialerPackage } +
-            "\nأهلية ظاهرة عند التطبيق: معالجات ACTION_DIAL من غير رقم لنا=$bareDialHandlers" +
-            "، ACTION_DIAL/tel لنا=$dialHandlers" +
-            "، خدمات InCallService لنا=$inCallServices"
+            "\nمعالجات ACTION_DIAL بلا رقم=$bareDial، بـtel=$telDial" +
+            "، خدمات InCallService=$inCallServices" +
+            "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
+            "\nإشعارات Live Update المروّجة: $promoted"
     }
 
-    private fun tryOpenDefaultAppsSettings(baseText: String, reason: String) {
-        val candidates = listOf(
-            "ACTION_CHANGE_DEFAULT_DIALER" to Intent(
-                TelecomManager.ACTION_CHANGE_DEFAULT_DIALER
-            ).apply {
-                putExtra(
-                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
-                    packageName
-                )
-            },
-            "ACTION_MANAGE_DEFAULT_APPS_SETTINGS" to Intent(
-                Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
-            )
-        )
-        val failures = mutableListOf<String>()
-        for ((label, intent) in candidates) {
-            val resolved = try {
-                intent.resolveActivity(packageManager)
-            } catch (e: Exception) {
-                failures += "$label: resolve رمى ${e.javaClass.simpleName}: ${e.message}"
-                continue
-            }
-            if (resolved == null) {
-                failures += "$label: resolve=null"
-                continue
-            }
-            try {
-                setRoleDiagnostic(
-                    baseText + "\nفتحنا $label كمسار بديل ($reason)؛ " +
-                        "يُحلّ إلى ${resolved.flattenToShortString()}. " +
-                        "اختار «متصل» من قائمة تطبيق الاتصال لو ظهرت هناك، " +
-                        "وانسخ النص اللي هيرجع هنا."
-                )
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQUEST_ROLE_FALLBACK)
-                return
-            } catch (e: Exception) {
-                failures += "$label: start فشل ${e.javaClass.simpleName}: ${e.message}"
-            }
-        }
-        setRoleDiagnostic(
-            baseText + "\nفشل فتح كل المسارات لتعيين الافتراضي ($reason):\n" +
-                failures.joinToString("\n") +
-                "\nانسخ هذا النص وابعه في Pachat."
-        )
-    }
+    // ------------------------------------------------------------------
+    // Small view helpers
+    // ------------------------------------------------------------------
 
-    private fun requestDefaultDialer() {
-        if (TelecomHelper.isDefaultDialer(this)) {
-            setRoleDiagnostic(
-                "التطبيق هو تطبيق الاتصال الافتراضي أصلًا.\n" +
-                    roleSnapshot("التشخيص:")
-            )
-            refreshAll()
-            return
-        }
-        val before = roleSnapshot("قبل طلب ROLE_DIALER:")
-        setRoleDiagnostic(before + "\nجارٍ محاولة فتح طلب النظام…")
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
-        val roleManager = getSystemService(RoleManager::class.java)
-        if (roleManager == null) {
-            setRoleDiagnostic(
-                before + "\nRoleManager غير متاح (null) على هذا الجهاز؛ " +
-                    "بجرّب فتح إعدادات التطبيقات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "RoleManager null")
-            return
+    private fun color(resId: Int): Int = getColor(resId)
+
+    private fun rounded(fill: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
         }
 
-        val available = try {
-            roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)
-        } catch (e: Exception) {
-            setRoleDiagnostic(
-                before + "\nisRoleAvailable رمى ${e.javaClass.simpleName}: " +
-                    "${e.message}؛ بجرّب الإعدادات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "isRoleAvailable استثناء")
-            return
-        }
-        if (!available) {
-            setRoleDiagnostic(
-                before + "\nisRoleAvailable(ROLE_DIALER)=false على هذا الجهاز؛ " +
-                    "بجرّب فتح إعدادات التطبيقات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "ROLE_DIALER غير متاح حسب isRoleAvailable")
-            return
-        }
-
-        val intent: Intent
-        try {
-            intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-        } catch (e: Exception) {
-            setRoleDiagnostic(
-                before + "\ncreateRequestRoleIntent فشل: " +
-                    "${e.javaClass.simpleName}: ${e.message}؛ " +
-                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "createRequestRoleIntent فشل")
-            return
-        }
-
-        // Pachat seq 322 (Instinct review on de60548): do NOT gate the
-        // RoleManager intent on resolveActivity(). Android documents
-        // createRequestRoleIntent() for use with startActivityForResult,
-        // so launch directly and let the result/exception show on-screen.
-        try {
-            setRoleDiagnostic(
-                before + "\nجارٍ فتح طلب النظام مباشرة من غير شرط resolveActivity " +
-                    "(Pachat seq 322)؛ لو ما ظهرش أي حوار، النص اللي هيرجع " +
-                    "هنا هيقول نتيجة النظام بالظبط…"
-            )
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_ROLE)
-        } catch (e: Exception) {
-            setRoleDiagnostic(
-                before + "\nstartActivityForResult لطلب الدور فشل: " +
-                    "${e.javaClass.simpleName}: ${e.message}؛ " +
-                    "بجرّب الإعدادات الافتراضية كمسار بديل…"
-            )
-            tryOpenDefaultAppsSettings(before, "startActivityForResult لطلب الدور فشل")
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+        background = rounded(color(R.color.surface_variant), 24)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(6)
+            bottomMargin = dp(6)
         }
     }
 
-    private fun requestRuntimePermissions() {
-        val wanted = mutableListOf(
-            Manifest.permission.ANSWER_PHONE_CALLS,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.READ_PHONE_STATE
-        )
-        val missing = wanted.filter {
-            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            messageStatus.text = "كل الصلاحيات المطلوبة لهذه التجربة ممنوحة أصلًا."
-            refreshAll()
-            return
-        }
-        requestPermissions(missing.toTypedArray(), REQUEST_PERMISSIONS)
+    private fun bodyText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 15f
+        setTextColor(color(R.color.on_surface))
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
-    private fun refreshAll() {
-        if (!::prefs.isInitialized) return
-        defaultDialerStatus.text = if (TelecomHelper.isDefaultDialer(this)) {
-            "حالة تطبيق الاتصال: التطبيق الافتراضي ✅"
-        } else {
-            "حالة تطبيق الاتصال: ليس افتراضيًا بعد"
+    private fun actionButton(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 15f
+            isAllCaps = false
+            background = rounded(color(R.color.accent_container), 24)
+            setTextColor(color(R.color.on_surface))
+            contentDescription = label
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { topMargin = dp(8) }
         }
-        permissionsStatus.text = permissionSummary()
-        proximityStatus.text = if (prefs.disableProximityScreenOff) {
-            "الشاشة تفضل شغالة أثناء المكالمة: تُفعَّل FLAG_KEEP_SCREEN_ON في واجهة المكالمة فقط، ولن يتم أخذ قفل الحساس."
-        } else {
-            "الشاشة تطفئ كالمعتاد أثناء المكالمة عند تقريب الجهاز من الأذن."
-        }
-    }
 
-    private fun permissionSummary(): String {
-        val labels = listOf(
-            Manifest.permission.ANSWER_PHONE_CALLS to "الرد على المكالمات",
-            Manifest.permission.CALL_PHONE to "إجراء المكالمات",
-            Manifest.permission.READ_PHONE_STATE to "قراءة حالة الهاتف"
-        )
-        val parts = labels.map { (permission, label) ->
-            val state = if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-                "ممنوحة"
-            } else {
-                "غير ممنوحة"
-            }
-            "$label: $state"
-        }
-        return "الصلاحيات — " + parts.joinToString("، ")
-    }
+    private fun Cursor.stringOrNull(index: Int): String? =
+        if (isNull(index)) null else getString(index)?.takeIf { it.isNotBlank() }
 
     private companion object {
+        const val TAB_DIALPAD = 0
+        const val TAB_RECENTS = 1
+        const val TAB_CONTACTS = 2
         const val REQUEST_ROLE = 4201
         const val REQUEST_PERMISSIONS = 4202
         const val REQUEST_ROLE_FALLBACK = 4203
+        const val REQUEST_CALL_LOG = 4204
+        const val REQUEST_CONTACTS = 4205
     }
 }

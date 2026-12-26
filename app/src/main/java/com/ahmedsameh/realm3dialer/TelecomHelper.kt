@@ -2,8 +2,21 @@ package com.ahmedsameh.realm3dialer
 
 import android.app.Activity
 import android.app.role.RoleManager
+import android.content.Context
 import android.net.Uri
+import android.os.Bundle
+import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+
+/** One call-capable account (a SIM, on this phone) the user can pick. */
+data class SimAccount(
+    val handle: PhoneAccountHandle,
+    val label: String
+) {
+    /** Stable local key for saving the choice; holds no phone number. */
+    val key: String
+        get() = handle.componentName.flattenToString() + "|" + handle.id
+}
 
 /**
  * Outgoing-call path for system (SIM) accounts.
@@ -12,13 +25,14 @@ import android.telecom.TelecomManager
  * (seq 273): this app must NOT register itself as a call provider. There is
  * deliberately no app-specific PhoneAccountHandle, no CAPABILITY_CALL_PROVIDER
  * account and no DialerConnectionService in the SIM path. Outgoing calls go
- * through TelecomManager.placeCall() with the user's/system-managed account
- * (no forced app account), and incoming/ongoing calls surface through
- * DialerInCallService + InCallActivity.
+ * through TelecomManager.placeCall() on a system account: the SIM the user
+ * picked and saved on the dialpad (seq 356-361), or the system's own
+ * outgoing-account selection when none is picked. Incoming/ongoing calls
+ * surface through DialerInCallService + InCallActivity.
  */
 object TelecomHelper {
 
-    fun isDefaultDialer(context: android.content.Context): Boolean {
+    fun isDefaultDialer(context: Context): Boolean {
         val roleManager = context.getSystemService(RoleManager::class.java)
         if (roleManager != null) {
             return roleManager.isRoleHeld(RoleManager.ROLE_DIALER)
@@ -28,27 +42,80 @@ object TelecomHelper {
     }
 
     /**
+     * Call-capable accounts with their system labels (SIM names), in system
+     * order. Empty when Telecom is unavailable or the read is not permitted
+     * yet; callers then let the system choose the outgoing account.
+     */
+    fun simAccounts(context: Context): List<SimAccount> {
+        val telecomManager = context.getSystemService(TelecomManager::class.java)
+            ?: return emptyList()
+        val handles = try {
+            telecomManager.callCapablePhoneAccounts ?: emptyList()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+        return handles.map { handle ->
+            val label = try {
+                telecomManager.getPhoneAccount(handle)?.label?.toString()
+            } catch (_: SecurityException) {
+                null
+            }
+            SimAccount(handle, label?.takeIf { it.isNotBlank() } ?: handle.id)
+        }
+    }
+
+    /** Label of the account a live call is on, or null when unknown. */
+    fun accountLabel(context: Context, handle: PhoneAccountHandle?): String? {
+        if (handle == null) return null
+        val telecomManager = context.getSystemService(TelecomManager::class.java)
+            ?: return null
+        return try {
+            telecomManager.getPhoneAccount(handle)?.label?.toString()
+                ?.takeIf { it.isNotBlank() } ?: handle.id
+        } catch (_: SecurityException) {
+            handle.id
+        }
+    }
+
+    /**
      * Places a call via TelecomManager.placeCall() (the default-dialer path,
      * including emergency-call routing by the system). Only attempted when
      * this app is the default dialer; otherwise we refuse instead of silently
-     * using another dialer. No EXTRA_PHONE_ACCOUNT_HANDLE is forced: Telecom
-     * uses the user's/system-managed outgoing account selection.
-     * Returns a status line describing what happened.
+     * using another dialer. [sim] is the user's saved SIM choice and is
+     * passed as EXTRA_PHONE_ACCOUNT_HANDLE — except for emergency numbers,
+     * where the system must route freely. Returns a status line.
      */
-    fun placeCall(activity: Activity, sanitizedNumber: String): String {
+    fun placeCall(activity: Activity, sanitizedNumber: String, sim: SimAccount?): String {
         if (!isDefaultDialer(activity)) {
             return "التطبيق ليس تطبيق الاتصال الافتراضي بعد؛ لن يتم الاتصال. " +
-                "اضغط زر تعيين التطبيق كافتراضي أولًا."
+                "عيّنه كافتراضي أولًا من البطاقة بالأعلى."
         }
         val telecomManager = activity.getSystemService(TelecomManager::class.java)
             ?: return "TelecomManager غير متاح على هذا الجهاز."
         val uri = Uri.fromParts("tel", sanitizedNumber, null)
+        val extras = Bundle()
+        // TelecomManager.isEmergencyNumber is not on the API 29 surface,
+        // so ask by reflection where it exists; elsewhere the saved SIM
+        // is passed and Telecom still owns emergency routing.
+        val isEmergency = try {
+            telecomManager.javaClass
+                .getMethod("isEmergencyNumber", String::class.java)
+                .invoke(telecomManager, sanitizedNumber) as? Boolean ?: false
+        } catch (_: Exception) {
+            false
+        }
+        if (sim != null && !isEmergency) {
+            extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim.handle)
+        }
         return try {
-            telecomManager.placeCall(uri, null)
-            "تم طلب المكالمة عبر TelecomManager.placeCall بحساب المستخدم/النظام؛ " +
-                "ستظهر شاشة المكالمة من خدمة الاتصال."
+            telecomManager.placeCall(uri, extras)
+            if (sim != null && !isEmergency) {
+                "جارٍ الاتصال عبر ${sim.label}…"
+            } else {
+                "جارٍ الاتصال…"
+            }
         } catch (e: Exception) {
-            "فشل طلب المكالمة (${e.javaClass.simpleName}${e.message?.let { ": $it" } ?: ""})."
+            "فشل طلب المكالمة (${e.javaClass.simpleName})."
         }
     }
 }

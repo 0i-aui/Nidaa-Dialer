@@ -1,20 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Telephony permissions for the experimental default-dialer role.
-         Deliberately NOT requested in this MVP: contacts, storage,
-         notifications, location, or INTERNET. The dialpad is manual-entry
-         only and recordings never leave the device. -->
+    <!-- Telephony permissions for the default-dialer role. -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
-    <!-- No RECORD_AUDIO permission and no recording UI in this revision:
-         the toggle was removed entirely (Pachat seq 288). Any future
-         recording must be visible, with both parties' knowledge and consent,
-         as a separate step after a guaranteed access path is proven. -->
+    <!-- Recents shows the whole device call log (Ahmed, Pachat seq 409).
+         Read-only, requested only when the recents tab first opens and
+         after the dialer role is held; nothing is copied or uploaded. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- Contacts tab + caller name/photo. Read-only, requested only when
+         the contacts tab first opens; no WRITE_CONTACTS, no export. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Incoming-call full-screen intent on the lock screen (API 29 path).
+         On newer Android this is an appop the user can revoke; the classic
+         notification still posts without it. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Call notification. Not a runtime permission at targetSdk 29; declared
+         so newer systems treat the call notification correctly. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- API 36+ Live Update promotion (the path behind Samsung's Now Bar).
+         Enhancement only: without it the classic ongoing notification is
+         what shows, including on the Realme 3 target. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- No RECORD_AUDIO and no recording anywhere in this app: any future
+         recording must be visible, with both parties' knowledge and
+         consent, as a separate step (Pachat seq 288-290). -->
     <!-- Only ever taken as PROXIMITY_SCREEN_OFF_WAKE_LOCK when the
          keep-screen-on toggle is off; see ProximityController. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Deliberately NOT requested: INTERNET, location, storage, SMS. -->
 
     <uses-feature
         android:name="android.hardware.telephony"
@@ -23,9 +38,8 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
-    <!-- allowBackup=false below also keeps any future recording files out of
-         Auto Backup (Cue, Pachat seq 273): recordings, if ever implemented,
-         stay on-device only. Revisit backup rules if allowBackup ever changes. -->
+    <!-- allowBackup=false keeps preferences (saved SIM choice, toggles)
+         out of Auto Backup; call data is never stored by the app at all. -->
     <application
         android:name=".DialerApplication"
         android:allowBackup="false"
@@ -74,6 +88,11 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <!-- exported=true with BIND_INCALL_SERVICE is the documented
+             registration; without exported, Telecom cannot bind on
+             Android 10 and falls back to the built-in dialer
+             (Cue research, Pachat seq 414-416). IN_CALL_SERVICE_RINGING
+             is deliberately absent: the system keeps ringing duty. -->
         <service
             android:name=".DialerInCallService"
             android:exported="true"
@@ -86,6 +105,12 @@
                 android:name="android.telecom.IN_CALL_SERVICE_UI"
                 android:value="true" />
         </service>
+
+        <!-- Notification actions only; not exported, so nothing outside
+             this app can answer/reject/end a call through it. -->
+        <receiver
+            android:name=".CallActionReceiver"
+            android:exported="false" />
 
     </application>
 </manifest>

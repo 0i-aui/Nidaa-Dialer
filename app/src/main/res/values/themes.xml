@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Realme3Dialer" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+    <!-- Follows the system light/dark setting via values-night colors;
+         no fixed white background (Cue spec, seq 390). -->
+    <style name="Theme.Realme3Dialer" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface_variant</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>
