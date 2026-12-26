@@ -153,6 +153,7 @@ class MainActivity : Activity() {
         panels[TAB_DIALPAD] = buildDialpadPanel()
         panels[TAB_RECENTS] = buildRecentsPanel()
         panels[TAB_CONTACTS] = buildContactsPanel()
+        panels[TAB_MORE] = buildMorePanel()
         panels.values.forEach { panel ->
             panel.visibility = View.GONE
             content.addView(
@@ -177,17 +178,20 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(6), dp(8), dp(10))
         }
         val tabs = listOf(
-            TAB_DIALPAD to "لوحة المفاتيح",
-            TAB_RECENTS to "الأخيرة",
-            TAB_CONTACTS to "جهات الاتصال"
+            Triple(TAB_DIALPAD, "لوحة المفاتيح", R.drawable.ic_tab_keypad),
+            Triple(TAB_RECENTS, "الأخيرة", R.drawable.ic_tab_recents),
+            Triple(TAB_CONTACTS, "جهات الاتصال", R.drawable.ic_tab_contacts),
+            Triple(TAB_MORE, "المزيد", R.drawable.ic_tab_more)
         )
-        tabs.forEach { (tab, label) ->
+        tabs.forEach { (tab, label, icon) ->
             val button = Button(this).apply {
                 text = label
-                textSize = 15f
+                textSize = 13f
                 isAllCaps = false
                 background = rounded(color(R.color.surface_variant), 24)
                 contentDescription = label
+                setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0)
+                compoundDrawablePadding = dp(2)
                 setOnClickListener { showTab(tab) }
             }
             tabButtons[tab] = button
@@ -221,6 +225,7 @@ class MainActivity : Activity() {
         titleText.text = when (tab) {
             TAB_RECENTS -> "الأخيرة"
             TAB_CONTACTS -> "جهات الاتصال"
+            TAB_MORE -> "المزيد"
             else -> "الهاتف"
         }
         when (tab) {
@@ -244,8 +249,11 @@ class MainActivity : Activity() {
                 visibleItemCount: Int,
                 totalItemCount: Int
             ) {
-                val top = listView.getChildAt(0)?.top ?: 0
-                shrinkTitle(if (firstVisibleItem > 0) dp(120) else -top)
+                val firstChild = listView.getChildAt(0)
+                val itemHeight = firstChild?.height ?: dp(72)
+                val scrolled = firstVisibleItem * itemHeight -
+                    (firstChild?.top ?: 0)
+                shrinkTitle(scrolled)
             }
 
             override fun onScrollStateChanged(view: AbsListView?, state: Int) =
@@ -289,6 +297,9 @@ class MainActivity : Activity() {
         })
         setupCard.addView(actionButton("إعدادات إشعارات التطبيق") {
             openNotificationSettings()
+        })
+        setupCard.addView(actionButton("إذن الإشعار بملء الشاشة") {
+            openFullScreenIntentSettings()
         })
         column.addView(setupCard)
 
@@ -426,6 +437,48 @@ class MainActivity : Activity() {
         messageStatus = bodyText("")
         column.addView(messageStatus)
 
+        return scroll
+    }
+
+    private fun appendDigit(digit: String) {
+        // "+" only makes sense at the start; NumberSanitizer enforces it too.
+        if (digit == "+" && numberInput.text.isNotEmpty()) return
+        numberInput.append(digit)
+        numberInput.setSelection(numberInput.text.length)
+    }
+
+    private fun placeCallFromPad() {
+        val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
+        messageStatus.text = if (NumberSanitizer.isDialable(sanitized)) {
+            TelecomHelper.placeCall(this, sanitized, selectedSim)
+        } else {
+            "اكتب رقمًا أولًا ثم اضغط اتصال."
+        }
+    }
+
+
+    // ------------------------------------------------------------------
+    // More: settings + diagnostics, out of the dialpad's way (seq 390).
+    // ------------------------------------------------------------------
+
+    private fun buildMorePanel(): View {
+        val scroll = ScrollView(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isFillViewport = true
+        }
+        collapsing(scroll)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(20), dp(4), dp(20), dp(20))
+        }
+        scroll.addView(column)
+        column.addView(
+            bodyText(
+                "اسم وصورة المتصل بيظهروا بعد منح صلاحية جهات الاتصال من " +
+                    "تبويب «جهات الاتصال»؛ قبلها الرقم بس هو اللي بيظهر."
+            )
+        )
         val settingsCard = card()
         proximitySwitch = Switch(this).apply {
             text = "الشاشة تفضل شغالة أثناء المكالمة"
@@ -453,25 +506,8 @@ class MainActivity : Activity() {
             textSize = 13f
         }
         settingsCard.addView(diagnosticsText)
-        column.addView(settingsCard)
-
+                column.addView(settingsCard)
         return scroll
-    }
-
-    private fun appendDigit(digit: String) {
-        // "+" only makes sense at the start; NumberSanitizer enforces it too.
-        if (digit == "+" && numberInput.text.isNotEmpty()) return
-        numberInput.append(digit)
-        numberInput.setSelection(numberInput.text.length)
-    }
-
-    private fun placeCallFromPad() {
-        val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
-        messageStatus.text = if (NumberSanitizer.isDialable(sanitized)) {
-            TelecomHelper.placeCall(this, sanitized, selectedSim)
-        } else {
-            "اكتب رقمًا أولًا ثم اضغط اتصال."
-        }
     }
 
     // ------------------------------------------------------------------
@@ -827,15 +863,19 @@ class MainActivity : Activity() {
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            if (row.photoUri != null) {
-                val photo = ImageView(this@MainActivity).apply {
+            val photoView = if (row.photoUri != null) {
+                ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setImageURI(row.photoUri)
                     background = rounded(color(R.color.surface_variant), 28)
                     clipToOutline = true
                     contentDescription = "صورة ${row.name}"
-                }
-                line.addView(photo, LinearLayout.LayoutParams(dp(56), dp(56)))
+                }.takeIf { it.drawable != null }
+            } else {
+                null
+            }
+            if (photoView != null) {
+                line.addView(photoView, LinearLayout.LayoutParams(dp(56), dp(56)))
             } else {
                 val avatar = TextView(this@MainActivity).apply {
                     text = row.name.trim().take(1)
@@ -918,6 +958,23 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun openFullScreenIntentSettings() {
+        // API 34+ has a dedicated page for this appop; older systems do
+        // not need it (seq 441).
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+                        .setData(Uri.parse("package:$packageName"))
+                )
+                return
+            } catch (_: Exception) {
+                // Fall through to the general notification settings.
+            }
+        }
+        openNotificationSettings()
+    }
+
     private fun openNotificationSettings() {
         try {
             startActivity(
@@ -931,11 +988,19 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun corePermissions(): List<String> = listOf(
-        Manifest.permission.ANSWER_PHONE_CALLS,
-        Manifest.permission.CALL_PHONE,
-        Manifest.permission.READ_PHONE_STATE
-    )
+    private fun corePermissions(): List<String> {
+        val permissions = mutableListOf(
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE
+        )
+        // Pre-setup on API 33+ so the system prompt does not first appear
+        // mid-call (seq 441); not a runtime permission below that.
+        if (Build.VERSION.SDK_INT >= 33) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return permissions
+    }
 
     private fun requestCorePermissions() {
         val missing = corePermissions().filter {
@@ -1146,6 +1211,7 @@ class MainActivity : Activity() {
         const val TAB_DIALPAD = 0
         const val TAB_RECENTS = 1
         const val TAB_CONTACTS = 2
+        const val TAB_MORE = 3
         const val REQUEST_ROLE = 4201
         const val REQUEST_PERMISSIONS = 4202
         const val REQUEST_ROLE_FALLBACK = 4203

@@ -434,6 +434,8 @@ class InCallActivity : Activity() {
         val photo = if (keyguardLocked) null else identity.photoUri
         if (photo != null) {
             avatarImage.setImageURI(photo)
+        }
+        if (photo != null && avatarImage.drawable != null) {
             avatarImage.visibility = View.VISIBLE
             avatarInitial.visibility = View.GONE
         } else {

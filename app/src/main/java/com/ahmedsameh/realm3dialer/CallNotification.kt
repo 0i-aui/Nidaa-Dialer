@@ -131,7 +131,10 @@ object CallNotification {
         // a colorized notification is not eligible, so decide promotion
         // before styling; ringing and older systems keep CallStyle's
         // colorized classic form (Cue verification, seq 432).
+        // Promotion is for ongoing calls the user started; an answered
+        // incoming call stays on the classic notification (seq 441).
         val promoted = Build.VERSION.SDK_INT >= 36 && !ringing &&
+            details?.callDirection == Call.Details.DIRECTION_OUTGOING &&
             promotedAllowed(context)
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
