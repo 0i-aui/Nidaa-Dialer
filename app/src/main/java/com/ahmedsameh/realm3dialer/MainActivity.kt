@@ -3,6 +3,7 @@ package com.ahmedsameh.realm3dialer
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,7 +26,9 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.AbsListView
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -72,6 +75,7 @@ class MainActivity : Activity() {
     private var selectedSim: SimAccount? = null
     private var recentsAsked = false
     private var contactsAsked = false
+    private var simPromptedForGoneKey: String? = null
     private var allContacts: List<ContactRow> = emptyList()
 
     data class RecentRow(
@@ -83,7 +87,7 @@ class MainActivity : Activity() {
         val simLabel: String?
     )
 
-    data class ContactRow(val name: String, val number: String)
+    data class ContactRow(val name: String, val number: String, val photoUri: Uri?)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -228,12 +232,33 @@ class MainActivity : Activity() {
     /** Big title shrinks toward a top bar as the panel scrolls (One UI). */
     private fun collapsing(scrollView: ScrollView) {
         scrollView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            val fraction = (scrollY / dp(120).toFloat()).coerceIn(0f, 1f)
-            titleText.textSize = 34f - 12f * fraction
-            titleText.setPadding(
-                dp(24), (dp(28) - dp(14) * fraction).toInt(), dp(24), dp(8)
-            )
+            shrinkTitle(scrollY)
         }
+    }
+
+    private fun collapsing(listView: ListView) {
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int
+            ) {
+                val top = listView.getChildAt(0)?.top ?: 0
+                shrinkTitle(if (firstVisibleItem > 0) dp(120) else -top)
+            }
+
+            override fun onScrollStateChanged(view: AbsListView?, state: Int) =
+                Unit
+        })
+    }
+
+    private fun shrinkTitle(scrollY: Int) {
+        val fraction = (scrollY / dp(120).toFloat()).coerceIn(0f, 1f)
+        titleText.textSize = 34f - 12f * fraction
+        titleText.setPadding(
+            dp(24), (dp(28) - dp(14) * fraction).toInt(), dp(24), dp(8)
+        )
     }
 
     // ------------------------------------------------------------------
@@ -261,6 +286,9 @@ class MainActivity : Activity() {
         })
         setupCard.addView(actionButton("طلب صلاحيات الاتصال") {
             requestCorePermissions()
+        })
+        setupCard.addView(actionButton("إعدادات إشعارات التطبيق") {
+            openNotificationSettings()
         })
         column.addView(setupCard)
 
@@ -377,7 +405,7 @@ class MainActivity : Activity() {
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             background = rounded(color(R.color.call_green), 36)
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(color(R.color.on_call_action))
             contentDescription = "اتصال بالرقم"
             setOnClickListener { placeCallFromPad() }
         }
@@ -453,18 +481,29 @@ class MainActivity : Activity() {
     private fun refreshSims() {
         if (!::simButton.isInitialized) return
         sims = TelecomHelper.simAccounts(this)
-        val choice = SimSelection.choose(prefs.selectedSimKey, sims.map { it.key })
-        selectedSim = sims.firstOrNull { it.key == choice.key }
-        if (choice.savedChoiceGone && selectedSim != null) {
-            prefs.selectedSimKey = selectedSim!!.key
+        val savedKey = prefs.selectedSimKey
+        val choice = SimSelection.choose(savedKey, sims.map { it.key })
+        if (choice.savedChoiceGone && sims.size > 1) {
+            // Do not silently re-pick: let the system choose until the
+            // user picks a SIM again (Cue spec seq 390, seq 432).
+            selectedSim = null
             messageStatus.text =
-                "الشريحة المحفوظة لم تعد متاحة؛ الاختيار الحالي ${selectedSim!!.label}."
+                "الشريحة المحفوظة لم تعد متاحة؛ اختار شريحة الاتصال من جديد."
+            if (simPromptedForGoneKey != savedKey) {
+                simPromptedForGoneKey = savedKey
+                pickSim()
+            }
+        } else {
+            selectedSim = sims.firstOrNull { it.key == choice.key }
+            if (choice.savedChoiceGone && selectedSim != null) {
+                prefs.selectedSimKey = selectedSim!!.key
+            }
         }
         simButton.visibility = if (sims.isEmpty()) View.GONE else View.VISIBLE
         simButton.text = when {
             sims.isEmpty() -> ""
             sims.size == 1 -> "الشريحة: ${sims.first().label}"
-            else -> "الاتصال عبر: ${selectedSim?.label ?: "النظام"} ▾"
+            else -> "الاتصال عبر: ${selectedSim?.label ?: "اختر شريحة"} ▾"
         }
         simButton.isEnabled = sims.size > 1
     }
@@ -502,6 +541,7 @@ class MainActivity : Activity() {
             divider = null
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        collapsing(recentsList)
         column.addView(
             recentsList,
             LinearLayout.LayoutParams(
@@ -619,6 +659,11 @@ class MainActivity : Activity() {
                 if (row.type == CallLog.Calls.MISSED_TYPE) {
                     setTextColor(color(R.color.call_red))
                 }
+                if (row.name == null) {
+                    // Bare numbers read LTR inside the RTL list (seq 432).
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    textDirection = View.TEXT_DIRECTION_LTR
+                }
             }
             cardView.addView(title)
             cardView.addView(
@@ -684,6 +729,7 @@ class MainActivity : Activity() {
             divider = null
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        collapsing(contactsList)
         column.addView(
             contactsList,
             LinearLayout.LayoutParams(
@@ -731,7 +777,8 @@ class MainActivity : Activity() {
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
                 ),
                 null,
                 null,
@@ -740,7 +787,7 @@ class MainActivity : Activity() {
                 while (cursor.moveToNext() && rows.size < 1000) {
                     val name = cursor.stringOrNull(0) ?: continue
                     val number = cursor.stringOrNull(1) ?: continue
-                    rows.add(ContactRow(name, number))
+                    rows.add(ContactRow(name, number, cursor.stringOrNull(2)?.let { Uri.parse(it) }))
                 }
             }
         } catch (_: Exception) {
@@ -783,15 +830,26 @@ class MainActivity : Activity() {
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val avatar = TextView(this@MainActivity).apply {
-                text = row.name.trim().take(1)
-                textSize = 20f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(0xFFFFFFFF.toInt())
-                background = rounded(color(R.color.accent), 28)
+            if (row.photoUri != null) {
+                val photo = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageURI(row.photoUri)
+                    background = rounded(color(R.color.surface_variant), 28)
+                    clipToOutline = true
+                    contentDescription = "صورة ${row.name}"
+                }
+                line.addView(photo, LinearLayout.LayoutParams(dp(56), dp(56)))
+            } else {
+                val avatar = TextView(this@MainActivity).apply {
+                    text = row.name.trim().take(1)
+                    textSize = 20f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(color(R.color.on_call_action))
+                    background = rounded(color(R.color.accent), 28)
+                }
+                line.addView(avatar, LinearLayout.LayoutParams(dp(56), dp(56)))
             }
-            line.addView(avatar, LinearLayout.LayoutParams(dp(56), dp(56)))
             val texts = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
             }
@@ -835,8 +893,15 @@ class MainActivity : Activity() {
         val missing = corePermissions().filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
+        val notificationsOff = getSystemService(NotificationManager::class.java)
+            ?.areNotificationsEnabled() == false
+        val fullScreenOff = !CallNotification.canUseFullScreenIntent(this)
         setupCard.visibility =
-            if (isDefault && missing.isEmpty()) View.GONE else View.VISIBLE
+            if (isDefault && missing.isEmpty() && !notificationsOff && !fullScreenOff) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
         setupText.text = buildString {
             if (!isDefault) {
                 append("«متصل» ليس تطبيق الاتصال الافتراضي بعد. ")
@@ -844,7 +909,28 @@ class MainActivity : Activity() {
             if (missing.isNotEmpty()) {
                 append("صلاحيات الاتصال غير مكتملة. ")
             }
+            if (notificationsOff) {
+                append("إشعارات التطبيق مقفولة؛ إشعار المكالمة الجارية مش هيظهر " +
+                    "في شريط الحالة. فعّلها من زر إعدادات الإشعارات. ")
+            }
+            if (fullScreenOff) {
+                append("إذن الإشعار بملء الشاشة مقفول؛ المكالمة الواردة هتظهر " +
+                    "كإشعار عادي بدل شاشة كاملة فوق القفل. ")
+            }
             append("عيّن الافتراضي وامنح الصلاحيات عشان الاتصال يشتغل من هنا.")
+        }
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            )
+        } catch (_: Exception) {
+            messageStatus.text =
+                "افتح الإعدادات > التطبيقات > متصل > الإشعارات وفعّلها."
         }
     }
 
@@ -996,7 +1082,13 @@ class MainActivity : Activity() {
             "\nمعالجات ACTION_DIAL بلا رقم=$bareDial، بـtel=$telDial" +
             "، خدمات InCallService=$inCallServices" +
             "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
-            "\nإشعارات Live Update المروّجة: $promoted"
+            "\nإشعارات Live Update المروّجة: $promoted" +
+            "\nإشعار ملء الشاشة: " +
+            if (CallNotification.canUseFullScreenIntent(this)) {
+                "متاح"
+            } else {
+                "غير متاح (fallback إشعار عادي)"
+            }
     }
 
     // ------------------------------------------------------------------

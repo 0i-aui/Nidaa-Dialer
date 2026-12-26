@@ -136,6 +136,9 @@ class InCallActivity : Activity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             contentDescription = "صورة المتصل"
+            // Circular mask for the contact photo (seq 390/432).
+            background = rounded(color(R.color.surface_variant), 56)
+            clipToOutline = true
         }
         avatarBox.addView(
             avatarInitial,
@@ -274,7 +277,7 @@ class InCallActivity : Activity() {
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             background = rounded(color(R.color.call_green), 40)
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(color(R.color.on_call_action))
             contentDescription = "رد على المكالمة"
             setOnClickListener { CallSession.answer() }
         }
@@ -290,7 +293,7 @@ class InCallActivity : Activity() {
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             background = rounded(color(R.color.call_red), 40)
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(color(R.color.on_call_action))
             contentDescription = "إنهاء المكالمة"
             setOnClickListener { CallSession.rejectOrEnd() }
         }
@@ -395,6 +398,15 @@ class InCallActivity : Activity() {
             keyguardLocked -> "متصل"
             else -> displayName ?: number ?: "رقم مخفي أو غير معروف"
         }
+        // A bare number reads LTR even inside the RTL screen; a name or
+        // the generic lock-screen label reads RTL (seq 432).
+        val callerIsNumber = !keyguardLocked && displayName == null && number != null
+        callerText.layoutDirection =
+            if (callerIsNumber) View.LAYOUT_DIRECTION_LTR
+            else View.LAYOUT_DIRECTION_RTL
+        callerText.textDirection =
+            if (callerIsNumber) View.TEXT_DIRECTION_LTR
+            else View.TEXT_DIRECTION_RTL
         numberText.text =
             if (!keyguardLocked && displayName != null) number ?: "" else ""
         numberText.visibility =
@@ -584,21 +596,22 @@ class SwipeToAnswerView(context: Context) : View(context) {
     private var downX = 0f
     private var dragging = false
 
+    // Theme colors, not fixed hex, so light/dark both read correctly.
     private val trackPaint = android.graphics.Paint().apply {
         isAntiAlias = true
-        color = 0xFFE8EAF0.toInt()
+        color = context.getColor(R.color.surface_variant)
     }
     private val knobPaint = android.graphics.Paint().apply {
         isAntiAlias = true
-        color = 0xFF16A34A.toInt()
+        color = context.getColor(R.color.call_green)
     }
     private val rejectPaint = android.graphics.Paint().apply {
         isAntiAlias = true
-        color = 0xFFDC2626.toInt()
+        color = context.getColor(R.color.call_red)
     }
     private val textPaint = android.graphics.Paint().apply {
         isAntiAlias = true
-        color = 0xFF44474F.toInt()
+        color = context.getColor(R.color.on_surface_variant)
         textAlign = android.graphics.Paint.Align.CENTER
     }
 

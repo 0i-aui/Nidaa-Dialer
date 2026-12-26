@@ -109,6 +109,12 @@ object CallNotification {
             .setContentIntent(openIntent)
             .build()
 
+        // Live Update promotion (API 36+) is for ongoing calls only and
+        // a colorized notification is not eligible, so decide promotion
+        // before styling; ringing and older systems keep CallStyle's
+        // colorized classic form (Cue verification, seq 432).
+        val promoted = Build.VERSION.SDK_INT >= 36 && !ringing &&
+            promotedAllowed(context)
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(displayName)
@@ -118,14 +124,19 @@ object CallNotification {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
-            .setColorized(true)
+            .setColorized(!promoted)
             .setColor(0xFF16A34A.toInt())
             .setOnlyAlertOnce(true)
 
         if (ringing) {
             // Full-screen intent is how a ringing call takes the lock
-            // screen on API 29; USE_FULL_SCREEN_INTENT is declared for it.
-            builder.setFullScreenIntent(openIntent, true)
+            // screen on API 29; USE_FULL_SCREEN_INTENT is declared for
+            // it. From API 34 it is an appop: check canUseFullScreenIntent
+            // and fall back to the plain high-importance notification
+            // when revoked (seq 432).
+            if (canUseFullScreenIntent(context)) {
+                builder.setFullScreenIntent(openIntent, true)
+            }
             builder.addAction(
                 Notification.Action.Builder(null, "رفض", rejectIntent).build()
             )
@@ -148,8 +159,8 @@ object CallNotification {
         if (Build.VERSION.SDK_INT >= 31) {
             applyCallStyle(builder, displayName, ringing, answerIntent, rejectIntent, endIntent)
         }
-        if (Build.VERSION.SDK_INT >= 36) {
-            applyPromotedOngoing(context, builder)
+        if (promoted) {
+            requestPromotedOngoing(builder)
         }
         return builder.build()
     }
@@ -179,10 +190,11 @@ object CallNotification {
     /**
      * API 36+ Live Update promotion (what Samsung's Now Bar surfaces).
      * Reached by reflection so the app still compiles and runs on the
-     * API 29 target. The check result is recorded for diagnostics only.
+     * API 29 target. The check result is recorded for diagnostics only,
+     * and a false result never blocks the classic notification.
      */
-    private fun applyPromotedOngoing(context: Context, builder: Notification.Builder) {
-        try {
+    private fun promotedAllowed(context: Context): Boolean {
+        return try {
             val manager = context.getSystemService(NotificationManager::class.java)
             val allowed = manager?.javaClass
                 ?.getMethod("canPostPromotedNotifications")
@@ -190,13 +202,31 @@ object CallNotification {
             if (allowed != null) {
                 DialPrefs(context).promotedNotificationsAllowed = allowed
             }
-            if (allowed == true) {
-                builder.javaClass
-                    .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                    .invoke(builder, true)
-            }
+            allowed == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun requestPromotedOngoing(builder: Notification.Builder) {
+        try {
+            builder.javaClass
+                .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                .invoke(builder, true)
         } catch (_: Exception) {
             // Promotion is an enhancement; the call notification stands.
+        }
+    }
+
+    /** Full-screen-intent access: unrestricted before API 34, appop after. */
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return true
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return false
+        return try {
+            manager.canUseFullScreenIntent()
+        } catch (_: RuntimeException) {
+            false
         }
     }
 
