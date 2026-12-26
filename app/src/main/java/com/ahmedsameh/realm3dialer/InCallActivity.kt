@@ -1,6 +1,10 @@
 package com.ahmedsameh.realm3dialer
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -63,10 +67,21 @@ class InCallActivity : Activity() {
         runOnUiThread { refresh() }
     }
 
+    /** Unlocking reveals caller identity; locking hides it again. */
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            refresh()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CallSession.bind(this)
         setContentView(buildUi())
+        registerReceiver(
+            unlockReceiver,
+            IntentFilter(Intent.ACTION_USER_PRESENT)
+        )
         refresh()
         timerHandler.post(timerRunnable)
     }
@@ -85,6 +100,10 @@ class InCallActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(unlockReceiver)
+        } catch (_: RuntimeException) {
+        }
         timerHandler.removeCallbacks(timerRunnable)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
@@ -354,18 +373,34 @@ class InCallActivity : Activity() {
         }
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
-        if (number != identityNumber) {
+        // This activity shows over the lock screen (showWhenLocked), so
+        // while the keyguard is locked it must not reveal who is calling
+        // to whoever is holding the phone (Instinct review, seq 429):
+        // generic caller, no name/number/photo, and no contact lookup at
+        // all until unlock. The notification's publicVersion alone does
+        // not protect this activity sitting above it.
+        val keyguardLocked = getSystemService(KeyguardManager::class.java)
+            ?.isKeyguardLocked == true
+        if (!keyguardLocked && number != identityNumber) {
             identityNumber = number
             identity = ContactLookup.lookup(this, number)
         }
-        val displayName = identity.displayName
-            ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
-        callerText.text = displayName ?: number ?: "رقم مخفي أو غير معروف"
-        numberText.text = if (displayName != null) number ?: "" else ""
+        val displayName = if (keyguardLocked) {
+            null
+        } else {
+            identity.displayName
+                ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+        }
+        callerText.text = when {
+            keyguardLocked -> "متصل"
+            else -> displayName ?: number ?: "رقم مخفي أو غير معروف"
+        }
+        numberText.text =
+            if (!keyguardLocked && displayName != null) number ?: "" else ""
         numberText.visibility =
             if (numberText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
 
-        val photo = identity.photoUri
+        val photo = if (keyguardLocked) null else identity.photoUri
         if (photo != null) {
             avatarImage.setImageURI(photo)
             avatarImage.visibility = View.VISIBLE
@@ -373,11 +408,18 @@ class InCallActivity : Activity() {
         } else {
             avatarImage.visibility = View.GONE
             avatarInitial.visibility = View.VISIBLE
-            avatarInitial.text = (displayName ?: number ?: "؟")
-                .trim().take(1).ifEmpty { "؟" }
+            avatarInitial.text = if (keyguardLocked) {
+                "؟"
+            } else {
+                (displayName ?: number ?: "؟").trim().take(1).ifEmpty { "؟" }
+            }
         }
 
-        val simLabel = TelecomHelper.accountLabel(this, details?.accountHandle)
+        val simLabel = if (keyguardLocked) {
+            null
+        } else {
+            TelecomHelper.accountLabel(this, details?.accountHandle)
+        }
         val direction = when (details?.callDirection) {
             Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
             Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
@@ -398,10 +440,14 @@ class InCallActivity : Activity() {
             secondCallText.visibility = View.GONE
         } else {
             secondCallText.visibility = View.VISIBLE
-            secondCallText.text = others.joinToString("، ") { other ->
-                val otherNumber = other.details?.handle?.schemeSpecificPart
-                    ?: "رقم مخفي"
-                "$otherNumber (${stateName(other.state)})"
+            secondCallText.text = if (keyguardLocked) {
+                "مكالمة أخرى (${others.size})"
+            } else {
+                others.joinToString("، ") { other ->
+                    val otherNumber = other.details?.handle?.schemeSpecificPart
+                        ?: "رقم مخفي"
+                    "$otherNumber (${stateName(other.state)})"
+                }
             }
         }
 
