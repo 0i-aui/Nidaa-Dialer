@@ -36,6 +36,19 @@ object CallSession {
     var listener: (() -> Unit)? = null
 
     private var prefs: DialPrefs? = null
+
+    // Runtime evidence for diagnostics (Instinct, seq 484): what the
+    // service and notification actually did, with no name or number.
+    private val diagnosticEvents = mutableListOf<String>()
+
+    @Synchronized
+    fun logDiagnostic(event: String) {
+        diagnosticEvents.add(event)
+        while (diagnosticEvents.size > 12) diagnosticEvents.removeAt(0)
+    }
+
+    @Synchronized
+    fun diagnosticEvents(): List<String> = diagnosticEvents.toList()
     private var proximity: ProximityController? = null
 
     /** The call the UI should show right now, or null when there is none. */
@@ -76,6 +89,10 @@ object CallSession {
 
     @Synchronized
     fun onCallAdded(call: Call) {
+        logDiagnostic(
+            "onCallAdded direction=" + call.details?.callDirection +
+                " state=" + call.state
+        )
         if (calls.contains(call)) {
             notifyChangedLocked()
             return

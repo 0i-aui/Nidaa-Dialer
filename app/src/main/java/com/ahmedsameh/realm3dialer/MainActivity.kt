@@ -1353,6 +1353,10 @@ class MainActivity : Activity() {
             "، خدمات InCallService=$inCallServices" +
             "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
             "\nترقية Live Update: $promoted" +
+            "\nأحداث المكالمة/الإشعار: " +
+            CallSession.diagnosticEvents()
+                .ifEmpty { listOf("لا أحداث بعد في هذه الجلسة") }
+                .joinToString("؛ ") +
             "\nإشعار ملء الشاشة: " +
             if (CallNotification.canUseFullScreenIntent(this)) {
                 "متاح"

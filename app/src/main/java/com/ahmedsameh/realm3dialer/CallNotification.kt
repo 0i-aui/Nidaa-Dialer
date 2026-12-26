@@ -40,12 +40,20 @@ object CallNotification {
             ?: return
         if (call == null || call.state == Call.STATE_DISCONNECTED) {
             manager.cancel(NOTIFICATION_ID)
+            CallSession.logDiagnostic("notification cancelled id=$NOTIFICATION_ID")
             return
         }
         ensureChannel(manager)
         try {
             manager.notify(NOTIFICATION_ID, build(context, call))
-        } catch (_: RuntimeException) {
+            CallSession.logDiagnostic(
+                "notification posted id=$NOTIFICATION_ID direction=" +
+                    call.details?.callDirection + " state=" + call.state
+            )
+        } catch (e: RuntimeException) {
+            CallSession.logDiagnostic(
+                "notification post failed: " + e.javaClass.simpleName
+            )
             // A refused notification must never take the call down with it;
             // the in-call activity is still the primary surface.
         }
