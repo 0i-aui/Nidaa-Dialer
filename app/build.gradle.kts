@@ -10,14 +10,14 @@ android {
 
     defaultConfig {
         applicationId = "com.ahmedsameh.realm3dialer"
-        // Android 10 / Realme 3 trial target. minSdk and targetSdk are both
+        // Android 10 trial target (project name unchanged). minSdk and targetSdk are both
         // pinned to API 29 for this MVP; whether raising targetSdk later
         // changes dialer/recording behavior is an explicit Cue-feasibility
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
 
     buildTypes {

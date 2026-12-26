@@ -189,6 +189,16 @@ class MainActivity : Activity() {
                 .queryIntentActivities(dialIntent, PackageManager.MATCH_DEFAULT_ONLY)
                 .count { it.activityInfo.packageName == packageName }
         }
+        // Bare ACTION_DIAL (no data/empty scheme): the first required
+        // component DefaultDialerManager looks up. Counting only the tel
+        // variant hid the missing filter behind a reassuring 1/1
+        // (Pachat seq 342/344).
+        val bareDialHandlers = safe {
+            val bareDialIntent = Intent(Intent.ACTION_DIAL)
+            packageManager
+                .queryIntentActivities(bareDialIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                .count { it.activityInfo.packageName == packageName }
+        }
         val inCallServices = safe {
             packageManager
                 .queryIntentServices(
@@ -210,7 +220,8 @@ class MainActivity : Activity() {
             " | isRoleHeld=" +
             (if (roleManager == null) "—" else safe { roleManager.isRoleHeld(RoleManager.ROLE_DIALER) }) +
             "\ndefaultDialerPackage=" + safe { telecomManager?.defaultDialerPackage } +
-            "\nأهلية ظاهرة عند التطبيق: معالجات ACTION_DIAL/tel لنا=$dialHandlers" +
+            "\nأهلية ظاهرة عند التطبيق: معالجات ACTION_DIAL من غير رقم لنا=$bareDialHandlers" +
+            "، ACTION_DIAL/tel لنا=$dialHandlers" +
             "، خدمات InCallService لنا=$inCallServices"
     }
 

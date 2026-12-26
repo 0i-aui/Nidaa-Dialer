@@ -43,7 +43,21 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Dialpad entry point used by the default-dialer role on API 29. -->
+            <!-- Dialpad entry points for the default-dialer role. Both
+                 filters are required components of ROLE_DIALER
+                 (PermissionController roles.xml): bare ACTION_DIAL
+                 (empty scheme) AND ACTION_DIAL with the tel scheme.
+                 DefaultDialerManager lists dialer apps by the bare
+                 intent first, then filters by the tel intent, so the
+                 tel-only filter left this app out of the default phone
+                 app list entirely and the role request returned
+                 RESULT_CANCELED immediately with no dialog
+                 (Pachat seq 339-342), even though the tel handlers and
+                 the InCallService each resolved to 1. -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.DIAL" />
                 <category android:name="android.intent.category.DEFAULT" />
