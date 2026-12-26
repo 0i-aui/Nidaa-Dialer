@@ -17,11 +17,11 @@ import android.telecom.Call
  *
  * Target baseline is Realme 3 / Android 10 / API 29 (Ahmed, seq 371/374),
  * so the classic ongoing notification with actions is the real path and
- * must work there. CallStyle (API 31+) and the promoted Live Update that
- * feeds Samsung's Now Bar (API 36+) are guarded enhancements for newer
- * phones like the Galaxy A15 test device — never a requirement, and a
- * false canPostPromotedNotifications() never blocks this notification
- * (Instinct, seq 368/401).
+ * must work there. CallStyle (API 31+) is a guarded enhancement for
+ * newer phones. Live Update promotion is deliberately off: on Ahmed's
+ * device the promoted outgoing call left no entry in the notification
+ * shade at all (seq 470), and the classic ongoing notification in the
+ * shade is the requirement for outgoing and incoming alike.
  *
  * Privacy: the lock-screen public version never carries the caller's name
  * or number (seq 369/407), whatever the system privacy setting says.
@@ -141,18 +141,6 @@ object CallNotification {
             .setContentIntent(openIntent)
             .build()
 
-        // Live Update promotion (API 36+) is for ongoing calls only and
-        // a colorized notification is not eligible, so decide promotion
-        // before styling; ringing and older systems keep CallStyle's
-        // colorized classic form (Cue verification, seq 432).
-        // Promotion is for ongoing calls the user started; an answered
-        // incoming call stays on the classic notification (seq 441).
-        // No Live Update promotion: on Ahmed's device the promoted
-        // outgoing call left no entry in the notification shade at
-        // all, while the incoming classic notification showed
-        // (seq 470). The classic ongoing notification in the shade
-        // is the requirement, for outgoing and incoming alike.
-        val promoted = false
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(displayName)
@@ -162,7 +150,7 @@ object CallNotification {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
-            .setColorized(!promoted)
+            .setColorized(true)
             .setColor(0xFF16A34A.toInt())
             .setOnlyAlertOnce(true)
 
@@ -203,9 +191,6 @@ object CallNotification {
         if (Build.VERSION.SDK_INT >= 31) {
             applyCallStyle(builder, displayName, ringing, answerIntent, rejectIntent, endIntent)
         }
-        if (promoted) {
-            requestPromotedOngoing(builder)
-        }
         return builder.build()
     }
 
@@ -228,37 +213,6 @@ object CallNotification {
             builder.setStyle(style)
         } catch (_: RuntimeException) {
             // Keep the classic notification if a build refuses CallStyle.
-        }
-    }
-
-    /**
-     * API 36+ Live Update promotion (what Samsung's Now Bar surfaces).
-     * Reached by reflection so the app still compiles and runs on the
-     * API 29 target. The check result is recorded for diagnostics only,
-     * and a false result never blocks the classic notification.
-     */
-    private fun promotedAllowed(context: Context): Boolean {
-        return try {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            val allowed = manager?.javaClass
-                ?.getMethod("canPostPromotedNotifications")
-                ?.invoke(manager) as? Boolean
-            if (allowed != null) {
-                DialPrefs(context).promotedNotificationsAllowed = allowed
-            }
-            allowed == true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun requestPromotedOngoing(builder: Notification.Builder) {
-        try {
-            builder.javaClass
-                .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
-                .invoke(builder, true)
-        } catch (_: Exception) {
-            // Promotion is an enhancement; the call notification stands.
         }
     }
 

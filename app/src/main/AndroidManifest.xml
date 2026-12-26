@@ -19,10 +19,6 @@
     <!-- Call notification. Not a runtime permission at targetSdk 29; declared
          so newer systems treat the call notification correctly. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- API 36+ Live Update promotion (the path behind Samsung's Now Bar).
-         Enhancement only: without it the classic ongoing notification is
-         what shows, including on the Realme 3 target. -->
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- No RECORD_AUDIO and no recording anywhere in this app: any future
          recording must be visible, with both parties' knowledge and
          consent, as a separate step (Pachat seq 288-290). -->

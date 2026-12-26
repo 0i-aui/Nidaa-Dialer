@@ -1338,11 +1338,7 @@ class MainActivity : Activity() {
             val info = packageManager.getPackageInfo(packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
         }
-        val promoted = when (prefs.promotedNotificationsAllowed) {
-            true -> "مسموح (Live Update/Now Bar ممكن)"
-            false -> "غير مسموح؛ الإشعار العادي شغال"
-            null -> "لم يُفحص بعد (يُفحص على API 36+ أثناء مكالمة)"
-        }
+        val promoted = "مطفأة عمدًا؛ الإشعار الكلاسيكي في الشريط هو المطلوب"
         return "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
             " | ${Build.MANUFACTURER} ${Build.MODEL}" +
             "\nنسخة التطبيق: $version" +
@@ -1356,7 +1352,7 @@ class MainActivity : Activity() {
             "\nمعالجات ACTION_DIAL بلا رقم=$bareDial، بـtel=$telDial" +
             "، خدمات InCallService=$inCallServices" +
             "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
-            "\nإشعارات Live Update المروّجة: $promoted" +
+            "\nترقية Live Update: $promoted" +
             "\nإشعار ملء الشاشة: " +
             if (CallNotification.canUseFullScreenIntent(this)) {
                 "متاح"
