@@ -2,6 +2,7 @@ package com.ahmedsameh.realm3dialer
 
 import android.app.Notification
 import android.app.NotificationChannel
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
@@ -73,12 +74,29 @@ object CallNotification {
         val ringing = call.state == Call.STATE_RINGING
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
-        val identity = ContactLookup.lookup(context, number)
-        val displayName = identity.displayName
-            ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
-            ?: number
-            ?: "رقم مخفي أو غير معروف"
-        val simLabel = TelecomHelper.accountLabel(context, details?.accountHandle)
+        // No identity work at all while locked (seq 436): the public
+        // version hides it on the lock screen, and the full version must
+        // not even resolve the contact until unlock.
+        val keyguardLocked = context.getSystemService(KeyguardManager::class.java)
+            ?.isKeyguardLocked == true
+        val identity = if (keyguardLocked) {
+            CallerIdentity(null, null)
+        } else {
+            ContactLookup.lookup(context, number)
+        }
+        val displayName = if (keyguardLocked) {
+            "متصل"
+        } else {
+            identity.displayName
+                ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+                ?: number
+                ?: "رقم مخفي أو غير معروف"
+        }
+        val simLabel = if (keyguardLocked) {
+            null
+        } else {
+            TelecomHelper.accountLabel(context, details?.accountHandle)
+        }
 
         val openIntent = PendingIntent.getActivity(
             context,

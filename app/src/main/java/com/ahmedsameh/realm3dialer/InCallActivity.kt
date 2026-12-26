@@ -67,9 +67,24 @@ class InCallActivity : Activity() {
         runOnUiThread { refresh() }
     }
 
-    /** Unlocking reveals caller identity; locking hides it again. */
-    private val unlockReceiver = object : BroadcastReceiver() {
+    /**
+     * Identity follows lock transitions, not just refresh timing
+     * (Instinct, seq 436): screen-off hides and clears it immediately
+     * (even before the keyguard engages), unlock reveals it again.
+     */
+    private var identityHiddenByScreenOff = false
+    private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    identityHiddenByScreenOff = true
+                    identity = CallerIdentity(null, null)
+                    identityNumber = null
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    identityHiddenByScreenOff = false
+                }
+            }
             refresh()
         }
     }
@@ -79,8 +94,11 @@ class InCallActivity : Activity() {
         CallSession.bind(this)
         setContentView(buildUi())
         registerReceiver(
-            unlockReceiver,
-            IntentFilter(Intent.ACTION_USER_PRESENT)
+            lockReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
         )
         refresh()
         timerHandler.post(timerRunnable)
@@ -101,7 +119,7 @@ class InCallActivity : Activity() {
 
     override fun onDestroy() {
         try {
-            unregisterReceiver(unlockReceiver)
+            unregisterReceiver(lockReceiver)
         } catch (_: RuntimeException) {
         }
         timerHandler.removeCallbacks(timerRunnable)
@@ -382,8 +400,9 @@ class InCallActivity : Activity() {
         // generic caller, no name/number/photo, and no contact lookup at
         // all until unlock. The notification's publicVersion alone does
         // not protect this activity sitting above it.
-        val keyguardLocked = getSystemService(KeyguardManager::class.java)
-            ?.isKeyguardLocked == true
+        val keyguardLocked = identityHiddenByScreenOff ||
+            getSystemService(KeyguardManager::class.java)
+                ?.isKeyguardLocked == true
         if (!keyguardLocked && number != identityNumber) {
             identityNumber = number
             identity = ContactLookup.lookup(this, number)
