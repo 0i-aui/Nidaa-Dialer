@@ -55,6 +55,10 @@ class MainActivity : Activity() {
     private lateinit var titleText: TextView
     private lateinit var setupCard: LinearLayout
     private lateinit var setupText: TextView
+    private lateinit var setupDefaultButton: Button
+    private lateinit var setupPermissionsButton: Button
+    private lateinit var setupNotificationsButton: Button
+    private lateinit var setupFullScreenButton: Button
     private lateinit var numberInput: EditText
     private lateinit var simButton: Button
     private lateinit var messageStatus: TextView
@@ -175,7 +179,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundColor(color(R.color.surface_variant))
-            setPadding(dp(8), dp(6), dp(8), dp(10))
+            setPadding(dp(8), dp(6), dp(8), dp(12))
         }
         val tabs = listOf(
             Triple(TAB_DIALPAD, "لوحة المفاتيح", R.drawable.ic_tab_keypad),
@@ -186,18 +190,25 @@ class MainActivity : Activity() {
         tabs.forEach { (tab, label, icon) ->
             val button = Button(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 12f
                 isAllCaps = false
+                includeFontPadding = false
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(2), dp(6), dp(2), dp(6))
                 background = rounded(color(R.color.surface_variant), 24)
                 contentDescription = label
-                setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0)
-                compoundDrawablePadding = dp(2)
+                val iconDrawable = getDrawable(icon)?.apply {
+                    setBounds(0, 0, dp(22), dp(22))
+                }
+                setCompoundDrawables(null, iconDrawable, null, null)
+                compoundDrawablePadding = dp(3)
                 setOnClickListener { showTab(tab) }
             }
             tabButtons[tab] = button
             nav.addView(
                 button,
-                LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                LinearLayout.LayoutParams(0, dp(64), 1f).apply {
                     marginStart = dp(4)
                     marginEnd = dp(4)
                 }
@@ -289,18 +300,22 @@ class MainActivity : Activity() {
         setupCard = card()
         setupText = bodyText("")
         setupCard.addView(setupText)
-        setupCard.addView(actionButton("تعيين التطبيق كتطبيق اتصال افتراضي") {
+        setupDefaultButton = actionButton("تعيين التطبيق كتطبيق اتصال افتراضي") {
             requestDefaultDialer()
-        })
-        setupCard.addView(actionButton("طلب صلاحيات الاتصال") {
+        }
+        setupCard.addView(setupDefaultButton)
+        setupPermissionsButton = actionButton("طلب صلاحيات الاتصال") {
             requestCorePermissions()
-        })
-        setupCard.addView(actionButton("إعدادات إشعارات التطبيق") {
+        }
+        setupCard.addView(setupPermissionsButton)
+        setupNotificationsButton = actionButton("إعدادات إشعارات التطبيق") {
             openNotificationSettings()
-        })
-        setupCard.addView(actionButton("إذن الإشعار بملء الشاشة") {
+        }
+        setupCard.addView(setupNotificationsButton)
+        setupFullScreenButton = actionButton("إذن الإشعار بملء الشاشة") {
             openFullScreenIntentSettings()
-        })
+        }
+        setupCard.addView(setupFullScreenButton)
         column.addView(setupCard)
 
         numberInput = EditText(this).apply {
@@ -506,7 +521,29 @@ class MainActivity : Activity() {
             textSize = 13f
         }
         settingsCard.addView(diagnosticsText)
-                column.addView(settingsCard)
+        column.addView(settingsCard)
+        val recorderCard = card()
+        recorderCard.addView(bodyText("تسجيل المكالمات").apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        recorderCard.addView(bodyText(
+            "مفيش مسجل صوت في النسخة دي. أي تسجيل مستقبلي هيكون ظاهرًا " +
+                "وبعلم الطرفين وموافقتهما وبمؤشر واضح أثناء المكالمة، " +
+                "كخطوة منفصلة بعد ما الأساسيات تستقر."
+        ).apply { setPadding(0, dp(6), 0, 0) })
+        column.addView(recorderCard)
+        val aboutCard = card()
+        aboutCard.addView(bodyText("عن «متصل»").apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        aboutCard.addView(bodyText(
+            "تطبيق اتصال تجريبي لجهاز Realme 3 (Android 10). " +
+                "جهات الاتصال وسجل المكالمات للقراءة فقط من الجهاز، " +
+                "ولا تُنسخ ولا تُرفع لأي مكان."
+        ).apply { setPadding(0, dp(6), 0, 0) })
+        column.addView(aboutCard)
         return scroll
     }
 
@@ -692,9 +729,11 @@ class MainActivity : Activity() {
                 if (row.type == CallLog.Calls.MISSED_TYPE) {
                     setTextColor(color(R.color.call_red))
                 }
+                gravity = Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 if (row.name == null) {
-                    // Bare numbers read LTR inside the RTL list (seq 432).
-                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    // Bare numbers read LTR, aligned to the same start
+                    // edge as every other line in the card (seq 456).
                     textDirection = View.TEXT_DIRECTION_LTR
                 }
             }
@@ -702,6 +741,8 @@ class MainActivity : Activity() {
             cardView.addView(
                 bodyText("$typeLabel • $whenText$duration$sim").apply {
                     textSize = 14f
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                     setTextColor(color(R.color.on_surface_variant))
                 }
             )
@@ -709,7 +750,8 @@ class MainActivity : Activity() {
                 cardView.addView(
                     bodyText(row.number).apply {
                         textSize = 14f
-                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                        gravity = Gravity.START
+                        textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                         textDirection = View.TEXT_DIRECTION_LTR
                         setTextColor(color(R.color.on_surface_variant))
                     }
@@ -722,7 +764,7 @@ class MainActivity : Activity() {
             }
             cardView.contentDescription =
                 "${row.name ?: row.number}، $typeLabel، $whenText"
-            return cardView
+            return listCardWrapper(cardView)
         }
     }
 
@@ -826,7 +868,19 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             // Show the empty state rather than crashing on a revoked grant.
         }
-        return rows
+        // The same contact often appears once per account/format
+        // (spaced, unspaced, +20…): keep one row per name+number.
+        val seen = mutableSetOf<String>()
+        return rows.filter { row ->
+            val digits = row.number.filter { it.isDigit() }
+            val normalized = when {
+                digits.startsWith("0020") -> "0" + digits.drop(4)
+                digits.startsWith("20") && digits.length == 12 ->
+                    "0" + digits.drop(2)
+                else -> digits
+            }
+            seen.add(row.name.trim().lowercase() + "|" + normalized)
+        }
     }
 
     private fun filterContacts() {
@@ -878,7 +932,7 @@ class MainActivity : Activity() {
                 line.addView(photoView, LinearLayout.LayoutParams(dp(56), dp(56)))
             } else {
                 val avatar = TextView(this@MainActivity).apply {
-                    text = row.name.trim().take(1)
+                    text = row.name.trim().take(1).uppercase()
                     textSize = 20f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -894,12 +948,15 @@ class MainActivity : Activity() {
                 bodyText(row.name).apply {
                     textSize = 17f
                     typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 }
             )
             texts.addView(
                 bodyText(row.number).apply {
                     textSize = 14f
-                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    gravity = Gravity.START
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                     textDirection = View.TEXT_DIRECTION_LTR
                     setTextColor(color(R.color.on_surface_variant))
                 }
@@ -916,7 +973,7 @@ class MainActivity : Activity() {
                 showTab(TAB_DIALPAD)
             }
             cardView.contentDescription = "${row.name}، ${row.number}"
-            return cardView
+            return listCardWrapper(cardView)
         }
     }
 
@@ -939,6 +996,17 @@ class MainActivity : Activity() {
             } else {
                 View.VISIBLE
             }
+        // Only the steps still missing get a button (seq 456).
+        if (::setupDefaultButton.isInitialized) {
+            setupDefaultButton.visibility =
+                if (isDefault) View.GONE else View.VISIBLE
+            setupPermissionsButton.visibility =
+                if (missing.isEmpty()) View.GONE else View.VISIBLE
+            setupNotificationsButton.visibility =
+                if (notificationsOff) View.VISIBLE else View.GONE
+            setupFullScreenButton.visibility =
+                if (fullScreenOff) View.VISIBLE else View.GONE
+        }
         setupText.text = buildString {
             if (!isDefault) {
                 append("«متصل» ليس تطبيق الاتصال الافتراضي بعد. ")
@@ -1172,7 +1240,7 @@ class MainActivity : Activity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = View.LAYOUT_DIRECTION_RTL
-        background = rounded(color(R.color.surface_variant), 24)
+        background = rounded(color(R.color.surface_variant), 20)
         setPadding(dp(16), dp(14), dp(16), dp(14))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1182,6 +1250,24 @@ class MainActivity : Activity() {
             bottomMargin = dp(6)
         }
     }
+
+    /**
+     * ListView ignores the LinearLayout margins card() sets, so list
+     * cards touched each other (seq 456). The wrapper's padding is
+     * the spacing between rows.
+     */
+    private fun listCardWrapper(cardView: View): View =
+        FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(0, dp(4), 0, dp(4))
+            addView(
+                cardView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
 
     private fun bodyText(text: String): TextView = TextView(this).apply {
         this.text = text

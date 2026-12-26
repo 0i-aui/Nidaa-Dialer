@@ -142,6 +142,10 @@ class InCallActivity : Activity() {
             setPadding(dp(24), dp(40), dp(24), dp(28))
         }
 
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(1, 0, 0.6f)
+        )
         val avatarBox = android.widget.FrameLayout(this)
         avatarInitial = TextView(this).apply {
             textSize = 44f
@@ -166,7 +170,12 @@ class InCallActivity : Activity() {
             avatarImage,
             android.widget.FrameLayout.LayoutParams(dp(112), dp(112))
         )
-        root.addView(avatarBox)
+        root.addView(
+            avatarBox,
+            LinearLayout.LayoutParams(dp(112), dp(112)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        )
 
         callerText = TextView(this).apply {
             textSize = 30f
@@ -444,7 +453,10 @@ class InCallActivity : Activity() {
             avatarInitial.text = if (keyguardLocked) {
                 "؟"
             } else {
-                (displayName ?: number ?: "؟").trim().take(1).ifEmpty { "؟" }
+                val initial = displayName?.trim()?.take(1)?.uppercase()
+                // A bare number gets a neutral mark, not its first digit.
+                if (initial.isNullOrEmpty() || initial[0].isDigit()) "؟"
+                else initial
             }
         }
 
