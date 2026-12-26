@@ -172,13 +172,19 @@ object CallNotification {
             if (canUseFullScreenIntent(context)) {
                 builder.setFullScreenIntent(openIntent, true)
             }
-            builder.addAction(
-                Notification.Action.Builder(null, "رفض", rejectIntent).build()
-            )
-            builder.addAction(
-                Notification.Action.Builder(null, "رد", answerIntent).build()
-            )
-        } else {
+            // On API 31+ CallStyle supplies its own answer/decline
+            // actions; adding the classic ones too duplicated them in
+            // the shade (Ahmed's screenshot, seq 467). Classic actions
+            // are the pre-31 path only.
+            if (Build.VERSION.SDK_INT < 31) {
+                builder.addAction(
+                    Notification.Action.Builder(null, "رفض", rejectIntent).build()
+                )
+                builder.addAction(
+                    Notification.Action.Builder(null, "رد", answerIntent).build()
+                )
+            }
+        } else if (Build.VERSION.SDK_INT < 31) {
             builder.addAction(
                 Notification.Action.Builder(null, "إنهاء", endIntent).build()
             )
