@@ -107,6 +107,9 @@ class MainActivity : Activity() {
     private var mediaPlayer: MediaPlayer? = null
     private var playingPath: String? = null
     private var activePlayButton: Button? = null
+    private val recordingPlayButtons = mutableMapOf<String, Button>()
+    private val recordingMetaCache = mutableMapOf<String, Pair<String?, Long>>()
+    private val recordingExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private val playbackTicker = object : Runnable {
         override fun run() {
@@ -172,6 +175,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopPlayback()
+        recordingExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -299,7 +303,10 @@ class MainActivity : Activity() {
             // RTL: later tabs sit to the left, so the panel slides in
             // from that side (seq 487 motion pass).
             panels[tab]?.let { UiMotion.enterPanel(it, tab < previousTab) }
-            if (::titleText.isInitialized) UiMotion.pop(titleText)
+            if (::titleText.isInitialized) {
+                shrinkTitle(0)
+                UiMotion.pop(titleText)
+            }
         }
         tabButtons.forEach { (key, button) ->
             val active = key == tab ||
@@ -746,6 +753,7 @@ class MainActivity : Activity() {
     private fun refreshRecordings() {
         if (!::recordingsContainer.isInitialized) return
         recordingsContainer.removeAllViews()
+        recordingPlayButtons.clear()
         activePlayButton = null
         val items = CallRecorder.listRecordings(this)
         if (::recordingsHeader.isInitialized) {
@@ -785,21 +793,38 @@ class MainActivity : Activity() {
             }
             row.addView(titleView)
             row.addView(metaView)
-            Thread {
-                val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
-                val durationMs = CallRecorder.readDurationMillis(rec.file)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (contactName != null) {
-                        titleView.text = "$contactName ($number)"
-                        titleView.textDirection = View.TEXT_DIRECTION_RTL
-                    }
-                    if (durationMs > 0L) {
-                        val durText = CallDuration.format(durationMs)
-                        metaView.text = "$whenText • $durText • $sizeText"
+
+            val cacheKey = "${rec.file.absolutePath}|${rec.lastModifiedMillis}|${rec.sizeBytes}"
+            val cached = recordingMetaCache[cacheKey]
+            if (cached != null) {
+                val (contactName, durationMs) = cached
+                if (contactName != null) {
+                    titleView.text = "$contactName ($number)"
+                    titleView.textDirection = View.TEXT_DIRECTION_RTL
+                }
+                if (durationMs > 0L) {
+                    val durText = CallDuration.format(durationMs)
+                    metaView.text = "$whenText • $durText • $sizeText"
+                }
+            } else {
+                recordingExecutor.execute {
+                    val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
+                    val durationMs = CallRecorder.readDurationMillis(rec.file)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        recordingMetaCache[cacheKey] = contactName to durationMs
+                        if (contactName != null) {
+                            titleView.text = "$contactName ($number)"
+                            titleView.textDirection = View.TEXT_DIRECTION_RTL
+                        }
+                        if (durationMs > 0L) {
+                            val durText = CallDuration.format(durationMs)
+                            metaView.text = "$whenText • $durText • $sizeText"
+                        }
                     }
                 }
-            }.start()
+            }
+
             val buttons = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -817,10 +842,23 @@ class MainActivity : Activity() {
                 UiMotion.pressFeedback(this)
                 setOnClickListener { togglePlayback(rec.file.absolutePath) }
             }
+            recordingPlayButtons[rec.file.absolutePath] = playBtn
             if (isPlaying) {
                 activePlayButton = playBtn
                 uiHandler.removeCallbacks(playbackTicker)
                 uiHandler.post(playbackTicker)
+            }
+            val shareBtn = Button(this).apply {
+                text = "مشاركة"
+                textSize = 14f
+                isAllCaps = false
+                background = UiMotion.rippleBackground(
+                    this@MainActivity, color(R.color.surface), 20,
+                    color(R.color.accent_container)
+                )
+                setTextColor(color(R.color.accent))
+                UiMotion.pressFeedback(this)
+                setOnClickListener { shareRecording(rec) }
             }
             val deleteBtn = Button(this).apply {
                 text = "حذف"
@@ -836,11 +874,18 @@ class MainActivity : Activity() {
             }
             buttons.addView(
                 playBtn,
-                LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+                LinearLayout.LayoutParams(0, dp(42), 1.2f).apply { marginEnd = dp(4) }
+            )
+            buttons.addView(
+                shareBtn,
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
+                }
             )
             buttons.addView(
                 deleteBtn,
-                LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) }
+                LinearLayout.LayoutParams(0, dp(42), 0.9f).apply { marginStart = dp(4) }
             )
             row.addView(
                 buttons,
@@ -853,32 +898,60 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun shareRecording(rec: CallRecorder.RecordingFile) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                rec.file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "مشاركة التسجيل"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "تعذّرت مشاركة التسجيل.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun togglePlayback(path: String) {
         if (playingPath == path) {
             stopPlayback()
-            refreshRecordings()
             return
         }
         stopPlayback()
         try {
             mediaPlayer = MediaPlayer().apply {
+                setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 setDataSource(path)
                 prepare()
-                setOnCompletionListener {
-                    stopPlayback()
-                    refreshRecordings()
-                }
+                setOnCompletionListener { stopPlayback() }
                 start()
             }
             playingPath = path
+            val btn = recordingPlayButtons[path]
+            if (btn != null) {
+                activePlayButton = btn
+                btn.text = "إيقاف"
+                uiHandler.removeCallbacks(playbackTicker)
+                uiHandler.post(playbackTicker)
+            }
         } catch (_: Exception) {
             stopPlayback()
+            Toast.makeText(this, "تعذّر تشغيل التسجيل.", Toast.LENGTH_SHORT).show()
         }
-        refreshRecordings()
     }
 
     private fun stopPlayback() {
         uiHandler.removeCallbacks(playbackTicker)
+        activePlayButton?.text = "تشغيل"
         activePlayButton = null
         try {
             mediaPlayer?.stop()
@@ -1080,8 +1153,9 @@ class MainActivity : Activity() {
         if (allRecentRows.isEmpty()) {
             recentsEmpty.text = "جارٍ تحميل سجل المكالمات…"
         }
+        val accountLabels = sims.associate { it.handle.id to it.label }
         Thread {
-            val rows = queryRecents()
+            val rows = queryRecents(accountLabels)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 allRecentRows = rows
@@ -1090,8 +1164,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun queryRecents(): List<RecentRow> {
-        val accountLabels = sims.associate { it.handle.id to it.label }
+    private fun queryRecents(accountLabels: Map<String, String>): List<RecentRow> {
         val rows = mutableListOf<RecentRow>()
         try {
             contentResolver.query(

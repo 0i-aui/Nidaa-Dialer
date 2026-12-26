@@ -56,6 +56,7 @@ class InCallActivity : Activity() {
     private lateinit var holdButton: Button
     private lateinit var keypadButton: Button
     private lateinit var recordButton: Button
+    private lateinit var keepScreenChip: Button
 
     private var dtmfVisible = false
     private var lastStateText: String? = null
@@ -66,6 +67,7 @@ class InCallActivity : Activity() {
     private var hasAttemptedPhoto = false
 
     private val timerHandler = Handler(Looper.getMainLooper())
+    private var dtmfStopRunnable: Runnable? = null
     private val timerRunnable = object : Runnable {
         override fun run() {
             updateDuration()
@@ -256,6 +258,31 @@ class InCallActivity : Activity() {
         dtmfPanel.visibility = View.GONE
         root.addView(dtmfPanel)
 
+        keepScreenChip = Button(this).apply {
+            textSize = 13f
+            isAllCaps = false
+            includeFontPadding = false
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                val prefs = CallSession.prefs(this@InCallActivity)
+                prefs.disableProximityScreenOff = !prefs.disableProximityScreenOff
+                CallSession.applyProximityForCurrentCall(this@InCallActivity)
+                refresh()
+            }
+        }
+        root.addView(
+            keepScreenChip,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            }
+        )
+
         controlsRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -412,12 +439,21 @@ class InCallActivity : Activity() {
                     contentDescription = "رقم $digit"
                     setOnClickListener {
                         val call = CallSession.currentCall ?: return@setOnClickListener
+                        dtmfStopRunnable?.let { timerHandler.removeCallbacks(it) }
+                        try {
+                            call.stopDtmfTone()
+                        } catch (_: RuntimeException) {
+                        }
                         try {
                             call.playDtmfTone(digit)
-                            timerHandler.postDelayed(
-                                { try { call.stopDtmfTone() } catch (_: RuntimeException) {} },
-                                150L
-                            )
+                            val stopTask = Runnable {
+                                try {
+                                    call.stopDtmfTone()
+                                } catch (_: RuntimeException) {
+                                }
+                            }
+                            dtmfStopRunnable = stopTask
+                            timerHandler.postDelayed(stopTask, 150L)
                         } catch (_: RuntimeException) {
                         }
                     }
@@ -506,6 +542,9 @@ class InCallActivity : Activity() {
         if (photo != lastPhotoUri) {
             lastPhotoUri = photo
             hasAttemptedPhoto = false
+            if (photo == null) {
+                avatarImage.setImageDrawable(null)
+            }
         }
         if (photo != null && !hasAttemptedPhoto) {
             hasAttemptedPhoto = true
@@ -640,6 +679,24 @@ class InCallActivity : Activity() {
         } else {
             recordButton.setTextColor(color(R.color.on_surface))
         }
+
+        val keepScreenOn = CallSession.prefs(this).disableProximityScreenOff
+        keepScreenChip.visibility = if (inCall) View.VISIBLE else View.GONE
+        keepScreenChip.text = if (keepScreenOn) {
+            "الشاشة تفضل شغالة: مفعّل"
+        } else {
+            "حساس القرب: مفعّل"
+        }
+        keepScreenChip.background = UiMotion.rippleBackground(
+            this,
+            color(if (keepScreenOn) R.color.accent_container else R.color.surface_variant),
+            18,
+            color(R.color.accent_container)
+        )
+        keepScreenChip.setTextColor(
+            color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
+        )
+        keepScreenChip.contentDescription = keepScreenChip.text
 
         applyKeepScreenOn()
         updateDuration(call)

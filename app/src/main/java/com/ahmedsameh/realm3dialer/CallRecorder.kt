@@ -74,6 +74,7 @@ object CallRecorder {
         val sources = listOf(
             MediaRecorder.AudioSource.VOICE_CALL to "خط المكالمة",
             MediaRecorder.AudioSource.VOICE_COMMUNICATION to "ميكروفون المكالمة",
+            MediaRecorder.AudioSource.VOICE_RECOGNITION to "ميكروفون واضح",
             MediaRecorder.AudioSource.MIC to "الميكروفون"
         )
 

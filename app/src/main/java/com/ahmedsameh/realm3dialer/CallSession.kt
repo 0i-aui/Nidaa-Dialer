@@ -101,7 +101,7 @@ object CallSession {
             override fun onStateChanged(c: Call, state: Int) {
                 synchronized(this@CallSession) {
                     if (state == Call.STATE_DISCONNECTED) {
-                        proximity?.release()
+                        proximity?.release(waitForNoProximity = true)
                     }
                     if (state == Call.STATE_ACTIVE &&
                         prefs?.autoRecordCalls == true &&
@@ -135,10 +135,12 @@ object CallSession {
         callbacks.remove(call)?.let { call.unregisterCallback(it) }
         calls.remove(call)
         if (calls.isEmpty()) {
-            proximity?.release()
+            proximity?.release(waitForNoProximity = true)
             if (CallRecorder.isRecording) CallRecorder.stop()
             CallRecorder.clearError()
             audioState = null
+        } else {
+            applyProximityLocked()
         }
         notifyChangedLocked()
     }
@@ -146,6 +148,7 @@ object CallSession {
     @Synchronized
     fun onAudioStateChanged(state: CallAudioState?) {
         audioState = state
+        applyProximityLocked()
         listener?.invoke()
     }
 
@@ -249,18 +252,17 @@ object CallSession {
     }
 
     private fun applyProximityLocked() {
-        val shouldEngageProximity = calls.any {
+        val hasActiveOrDialing = calls.any {
             it.state == Call.STATE_ACTIVE ||
                 it.state == Call.STATE_DIALING ||
                 it.state == Call.STATE_CONNECTING
         }
-        if (shouldEngageProximity) {
-            proximity?.applyForActiveCall(prefs?.disableProximityScreenOff == true)
-        } else {
-            // No active/dialing call (e.g. moved ACTIVE -> HOLDING):
-            // the screen-off lock must not outlive the active call.
-            proximity?.release()
-        }
+        val engage = ProximityPolicy.shouldEngage(
+            hasActiveOrDialingCall = hasActiveOrDialing,
+            audioRoute = audioState?.route,
+            disableProximityScreenOff = prefs?.disableProximityScreenOff == true
+        )
+        proximity?.applyForActiveCall(disableProximityScreenOff = !engage)
     }
 
     private fun notifyChangedLocked() {
