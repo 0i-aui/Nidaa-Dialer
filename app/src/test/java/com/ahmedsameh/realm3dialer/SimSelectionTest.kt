@@ -16,16 +16,23 @@ class SimSelectionTest {
     }
 
     @Test
-    fun firstAvailableWhenNothingSaved() {
+    fun nothingSavedLetsSystemChoose() {
         val choice = SimSelection.choose(null, listOf("sim1", "sim2"))
-        assertEquals("sim1", choice.key)
+        assertNull(choice.key)
         assertFalse(choice.savedChoiceGone)
     }
 
     @Test
-    fun goneSavedChoiceFallsBackAndSaysSo() {
+    fun goneSavedChoiceLetsSystemChooseAndSaysSo() {
         val choice = SimSelection.choose("removed", listOf("sim1", "sim2"))
-        assertEquals("sim1", choice.key)
+        assertNull(choice.key)
+        assertTrue(choice.savedChoiceGone)
+    }
+
+    @Test
+    fun goneSavedChoiceWithOneAccountStillLetsSystemChoose() {
+        val choice = SimSelection.choose("removed", listOf("sim1"))
+        assertNull(choice.key)
         assertTrue(choice.savedChoiceGone)
     }
 

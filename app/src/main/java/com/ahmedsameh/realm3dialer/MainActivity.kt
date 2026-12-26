@@ -483,33 +483,30 @@ class MainActivity : Activity() {
         sims = TelecomHelper.simAccounts(this)
         val savedKey = prefs.selectedSimKey
         val choice = SimSelection.choose(savedKey, sims.map { it.key })
-        if (choice.savedChoiceGone && sims.size > 1) {
-            // Do not silently re-pick: let the system choose until the
-            // user picks a SIM again (Cue spec seq 390, seq 432).
-            selectedSim = null
+        selectedSim = sims.firstOrNull { it.key == choice.key }
+        if (choice.savedChoiceGone) {
+            // Never silently re-pick or overwrite the saved key: the
+            // system chooses until Ahmed picks explicitly, even when a
+            // single account remains (Instinct, seq 439).
             messageStatus.text =
-                "الشريحة المحفوظة لم تعد متاحة؛ اختار شريحة الاتصال من جديد."
-            if (simPromptedForGoneKey != savedKey) {
+                "الشريحة المحفوظة لم تعد متاحة؛ النظام هيختار لحد ما تختار شريحة بنفسك."
+            if (sims.size > 1 && simPromptedForGoneKey != savedKey) {
                 simPromptedForGoneKey = savedKey
                 pickSim()
-            }
-        } else {
-            selectedSim = sims.firstOrNull { it.key == choice.key }
-            if (choice.savedChoiceGone && selectedSim != null) {
-                prefs.selectedSimKey = selectedSim!!.key
             }
         }
         simButton.visibility = if (sims.isEmpty()) View.GONE else View.VISIBLE
         simButton.text = when {
             sims.isEmpty() -> ""
-            sims.size == 1 -> "الشريحة: ${sims.first().label}"
-            else -> "الاتصال عبر: ${selectedSim?.label ?: "اختر شريحة"} ▾"
+            selectedSim != null -> "الاتصال عبر: ${selectedSim!!.label} ▾"
+            choice.savedChoiceGone -> "الشريحة المحفوظة غير متاحة — اختر شريحة ▾"
+            else -> "الاتصال عبر: النظام ▾"
         }
-        simButton.isEnabled = sims.size > 1
+        simButton.isEnabled = sims.isNotEmpty()
     }
 
     private fun pickSim() {
-        if (sims.size < 2) return
+        if (sims.isEmpty()) return
         val labels = sims.map { it.label }.toTypedArray()
         val checked = sims.indexOfFirst { it.key == selectedSim?.key }
         AlertDialog.Builder(this)

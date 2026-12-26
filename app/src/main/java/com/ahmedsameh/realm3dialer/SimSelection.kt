@@ -5,9 +5,11 @@ package com.ahmedsameh.realm3dialer
  *
  * Ahmed's decision (Pachat seq 360): the last SIM picked on the dialpad is
  * the saved default and can be switched any time before dialing; there is
- * no prompt before every call. If the saved account disappears (SIM
- * removed), fall back to the first available account and say so, instead
- * of silently using a stale choice (Cue spec, seq 390).
+ * no prompt before every call. Nothing is ever forced silently
+ * (Instinct, seq 439): with no saved choice, or when the saved account
+ * disappears, the choice is null — Telecom/system decides — until Ahmed
+ * picks explicitly. The old key is kept, never overwritten silently, so
+ * a call can never leave on a different carrier than he chose.
  */
 object SimSelection {
 
@@ -19,10 +21,9 @@ object SimSelection {
     )
 
     fun choose(savedKey: String?, availableKeys: List<String>): Choice {
-        if (availableKeys.isEmpty()) return Choice(null, savedKey != null)
         if (savedKey != null && savedKey in availableKeys) {
             return Choice(savedKey, savedChoiceGone = false)
         }
-        return Choice(availableKeys.first(), savedChoiceGone = savedKey != null)
+        return Choice(null, savedChoiceGone = savedKey != null)
     }
 }
