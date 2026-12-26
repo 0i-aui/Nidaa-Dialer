@@ -211,6 +211,10 @@ object CallSession {
         val anyActive = calls.any { it.state == Call.STATE_ACTIVE }
         if (anyActive) {
             proximity?.applyForActiveCall(prefs?.disableProximityScreenOff == true)
+        } else {
+            // No active call (e.g. the last one moved ACTIVE -> HOLDING):
+            // the screen-off lock must not outlive the active call.
+            proximity?.release()
         }
     }
 

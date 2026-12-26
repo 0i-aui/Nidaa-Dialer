@@ -91,6 +91,7 @@ class MainActivity : Activity() {
     private var contactsAsked = false
     private var simPromptedForGoneKey: String? = null
     private var allContacts: List<ContactRow> = emptyList()
+    private var contactsLoading = false
 
     data class RecentRow(
         val name: String?,
@@ -878,14 +879,21 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (allContacts.isNotEmpty()) {
+        // Re-query on every open/resume so edits made in the system
+        // contacts app show up; keep the current list visible meanwhile
+        // and never run two queries at once.
+        if (contactsLoading) return
+        contactsLoading = true
+        if (allContacts.isEmpty()) {
+            contactsEmpty.text = "جارٍ تحميل جهات الاتصال…"
+        } else {
             filterContacts()
-            return
         }
-        contactsEmpty.text = "جارٍ تحميل جهات الاتصال…"
         Thread {
             val rows = queryContacts()
             runOnUiThread {
+                contactsLoading = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 allContacts = rows
                 filterContacts()
             }
