@@ -97,21 +97,29 @@ object TelecomHelper {
         val extras = Bundle()
         // TelephonyManager.isEmergencyNumber is the API 29 surface
         // (Instinct, seq 442): an emergency call must never carry the
-        // saved account handle; the system routes it freely.
+        // saved account handle; the system routes it freely. Fail-safe
+        // (seq 445): when the check cannot run at all — no telephony
+        // service, or it throws — the verdict stays null and the handle
+        // is withheld too, never read as "ordinary number".
         val telephonyManager =
             activity.getSystemService(TelephonyManager::class.java)
-        val isEmergency = try {
-            telephonyManager?.isEmergencyNumber(sanitizedNumber) == true
+        val isEmergency: Boolean? = try {
+            telephonyManager?.isEmergencyNumber(sanitizedNumber)
         } catch (_: Exception) {
-            false
+            null
         }
-        if (sim != null && !isEmergency) {
-            extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, sim.handle)
+        val savedSim = sim?.takeIf {
+            EmergencyRouting.shouldAttachSavedHandle(isEmergency)
+        }
+        if (savedSim != null) {
+            extras.putParcelable(
+                TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, savedSim.handle
+            )
         }
         return try {
             telecomManager.placeCall(uri, extras)
-            if (sim != null && !isEmergency) {
-                "جارٍ الاتصال عبر ${sim.label}…"
+            if (savedSim != null) {
+                "جارٍ الاتصال عبر ${savedSim.label}…"
             } else {
                 "جارٍ الاتصال…"
             }

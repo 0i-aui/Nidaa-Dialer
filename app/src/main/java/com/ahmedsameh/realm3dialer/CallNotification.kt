@@ -56,6 +56,20 @@ object CallNotification {
             ?.cancel(NOTIFICATION_ID)
     }
 
+    /**
+     * Creates the call channel up front, at app start (Instinct, seq 444).
+     * With targetSdk 29, Android 13+ shows the notification-permission
+     * prompt itself when the first activity starts after the first
+     * channel is created; creating it here, during setup, keeps that
+     * prompt out of an incoming call. update() still calls this as a
+     * fallback. Raising targetSdk is the long-term fix.
+     */
+    fun ensureChannel(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return
+        ensureChannel(manager)
+    }
+
     private fun ensureChannel(manager: NotificationManager) {
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
