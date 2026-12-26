@@ -1,4 +1,5 @@
 import java.util.Base64
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -32,7 +33,7 @@ android {
     // itself into Secrets before sharing/publishing or adding anyone.
     signingConfigs {
         create("stable") {
-            val localProps = java.util.Properties()
+            val localProps = Properties()
             val localFile = rootProject.file("local.properties")
             if (localFile.exists()) {
                 localFile.inputStream().use { localProps.load(it) }
