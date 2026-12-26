@@ -37,7 +37,12 @@ object CallNotification {
 
     fun update(context: Context, call: Call?) {
         val manager = context.getSystemService(NotificationManager::class.java)
-            ?: return
+        if (manager == null) {
+            // Never silent: a missing manager is exactly the kind of
+            // delivery gap the diagnostics exist to explain (seq 489).
+            CallSession.logDiagnostic("notification skipped: no NotificationManager")
+            return
+        }
         if (call == null || call.state == Call.STATE_DISCONNECTED) {
             manager.cancel(NOTIFICATION_ID)
             CallSession.logDiagnostic("notification cancelled id=$NOTIFICATION_ID")
@@ -62,6 +67,7 @@ object CallNotification {
     fun cancel(context: Context) {
         context.getSystemService(NotificationManager::class.java)
             ?.cancel(NOTIFICATION_ID)
+        CallSession.logDiagnostic("notification cancelled id=$NOTIFICATION_ID")
     }
 
     /**

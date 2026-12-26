@@ -23,6 +23,9 @@ import android.telecom.TelecomManager
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.animation.AlphaAnimation
+import android.view.animation.LayoutAnimationController
+import android.view.animation.TranslateAnimation
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -204,8 +207,12 @@ class MainActivity : Activity() {
                 minHeight = 0
                 minimumHeight = 0
                 setPadding(dp(2), dp(6), dp(2), dp(6))
-                background = rounded(color(R.color.surface_variant), 24)
+                background = UiMotion.rippleBackground(
+                    this@MainActivity, color(R.color.surface_variant), 24,
+                    color(R.color.accent_container)
+                )
                 contentDescription = label
+                UiMotion.pressFeedback(this)
                 val iconDrawable = getDrawable(icon)?.apply {
                     setBounds(0, 0, dp(22), dp(22))
                 }
@@ -226,9 +233,16 @@ class MainActivity : Activity() {
     }
 
     private fun showTab(tab: Int) {
+        val previousTab = activeTab
         activeTab = tab
         panels.forEach { (key, panel) ->
             panel.visibility = if (key == tab) View.VISIBLE else View.GONE
+        }
+        if (tab != previousTab) {
+            // RTL: later tabs sit to the left, so the panel slides in
+            // from that side (seq 487 motion pass).
+            panels[tab]?.let { UiMotion.enterPanel(it, tab < previousTab) }
+            if (::titleText.isInitialized) UiMotion.pop(titleText)
         }
         tabButtons.forEach { (key, button) ->
             val active = key == tab ||
@@ -237,10 +251,13 @@ class MainActivity : Activity() {
                 color(if (active) R.color.accent else R.color.on_surface_variant)
             )
             button.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            button.background = rounded(
+            button.background = UiMotion.rippleBackground(
+                this,
                 color(if (active) R.color.accent_container else R.color.surface_variant),
-                24
+                24,
+                color(R.color.accent_container)
             )
+            if (active && tab != previousTab) UiMotion.pop(button)
         }
         titleText.text = when (tab) {
             TAB_RECENTS -> "الأخيرة"
@@ -350,8 +367,12 @@ class MainActivity : Activity() {
         simButton = Button(this).apply {
             textSize = 15f
             isAllCaps = false
-            background = rounded(color(R.color.surface_variant), 24)
+            background = UiMotion.rippleBackground(
+                this@MainActivity, color(R.color.surface_variant), 24,
+                color(R.color.accent_container)
+            )
             setTextColor(color(R.color.on_surface))
+            UiMotion.pressFeedback(this)
             contentDescription = "اختيار شريحة الاتصال"
             setOnClickListener { pickSim() }
         }
@@ -382,8 +403,12 @@ class MainActivity : Activity() {
                     text = if (letters.isEmpty()) digit else "$digit\n$letters"
                     textSize = 24f
                     isAllCaps = false
-                    background = rounded(color(R.color.surface), 36)
+                    background = UiMotion.rippleBackground(
+                        this@MainActivity, color(R.color.surface_variant), 36,
+                        color(R.color.accent_container)
+                    )
                     setTextColor(color(R.color.on_surface))
+                    UiMotion.pressFeedback(this)
                     contentDescription = when (digit) {
                         "*" -> "نجمة"
                         "#" -> "علامة شباك"
@@ -421,8 +446,12 @@ class MainActivity : Activity() {
             text = "مسح"
             textSize = 16f
             isAllCaps = false
-            background = rounded(color(R.color.surface_variant), 36)
+            background = UiMotion.rippleBackground(
+                this@MainActivity, color(R.color.surface_variant), 36,
+                color(R.color.accent_container)
+            )
             setTextColor(color(R.color.on_surface))
+            UiMotion.pressFeedback(this)
             contentDescription = "مسح الحرف الأخير"
             setOnClickListener {
                 val text = numberInput.text.toString()
@@ -440,8 +469,12 @@ class MainActivity : Activity() {
             textSize = 18f
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(color(R.color.call_green), 36)
+            background = UiMotion.gradientBackground(
+                this@MainActivity, color(R.color.call_green),
+                color(R.color.call_green_dark), 36
+            )
             setTextColor(color(R.color.on_call_action))
+            UiMotion.pressFeedback(this)
             contentDescription = "اتصال بالرقم"
             setOnClickListener { placeCallFromPad() }
         }
@@ -470,6 +503,7 @@ class MainActivity : Activity() {
         if (digit == "+" && numberInput.text.isNotEmpty()) return
         numberInput.append(digit)
         numberInput.setSelection(numberInput.text.length)
+        UiMotion.pop(numberInput)
     }
 
     private fun placeCallFromPad() {
@@ -522,6 +556,7 @@ class MainActivity : Activity() {
                 else View.VISIBLE
             if (diagnosticsText.visibility == View.VISIBLE) {
                 diagnosticsText.text = diagnostics()
+                UiMotion.enterPanel(diagnosticsText, true)
             }
         }
         settingsCard.addView(diagnosticsToggle)
@@ -620,6 +655,7 @@ class MainActivity : Activity() {
         recentsList = ListView(this).apply {
             divider = null
             layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutAnimation = listEntrance()
         }
         collapsing(recentsList)
         column.addView(
@@ -813,6 +849,7 @@ class MainActivity : Activity() {
         contactsList = ListView(this).apply {
             divider = null
             layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutAnimation = listEntrance()
         }
         collapsing(contactsList)
         column.addView(
@@ -947,7 +984,10 @@ class MainActivity : Activity() {
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     setTextColor(color(R.color.on_call_action))
-                    background = rounded(color(R.color.accent), 28)
+                    background = UiMotion.gradientBackground(
+                        this@MainActivity, color(R.color.primary_violet),
+                        color(R.color.accent), 28
+                    )
                 }
                 line.addView(avatar, LinearLayout.LayoutParams(dp(56), dp(56)))
             }
@@ -1004,8 +1044,12 @@ class MainActivity : Activity() {
             text = "رجوع لجهات الاتصال"
             textSize = 15f
             isAllCaps = false
-            background = rounded(color(R.color.surface_variant), 24)
+            background = UiMotion.rippleBackground(
+                this@MainActivity, color(R.color.surface_variant), 24,
+                color(R.color.accent_container)
+            )
             setTextColor(color(R.color.on_surface))
+            UiMotion.pressFeedback(this)
             contentDescription = "رجوع لجهات الاتصال"
             setOnClickListener { showTab(TAB_CONTACTS) }
         }
@@ -1021,7 +1065,10 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_call_action))
-            background = rounded(color(R.color.accent), 48)
+            background = UiMotion.gradientBackground(
+                this@MainActivity, color(R.color.primary_violet),
+                color(R.color.accent), 48
+            )
         }
         contactDetailPhoto = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1076,8 +1123,12 @@ class MainActivity : Activity() {
             textSize = 18f
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(color(R.color.call_green), 36)
+            background = UiMotion.gradientBackground(
+                this@MainActivity, color(R.color.call_green),
+                color(R.color.call_green_dark), 36
+            )
             setTextColor(color(R.color.on_call_action))
+            UiMotion.pressFeedback(this)
             contentDescription = "اتصال بجهة الاتصال"
             setOnClickListener {
                 val row = contactDetailRow ?: return@setOnClickListener
@@ -1369,6 +1420,18 @@ class MainActivity : Activity() {
     // Small view helpers
     // ------------------------------------------------------------------
 
+    /** Staggered fade-rise for list rows when a tab first fills. */
+    private fun listEntrance(): LayoutAnimationController {
+        val fade = AlphaAnimation(0f, 1f).apply { duration = 260L }
+        val rise = TranslateAnimation(0f, 0f, dp(18).toFloat(), 0f)
+            .apply { duration = 260L }
+        val set = android.view.animation.AnimationSet(true).apply {
+            addAnimation(fade)
+            addAnimation(rise)
+        }
+        return LayoutAnimationController(set, 0.06f)
+    }
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
@@ -1385,6 +1448,7 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         layoutDirection = View.LAYOUT_DIRECTION_RTL
         background = rounded(color(R.color.surface_variant), 20)
+        elevation = dp(2).toFloat()
         setPadding(dp(16), dp(14), dp(16), dp(14))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1425,8 +1489,12 @@ class MainActivity : Activity() {
             text = label
             textSize = 15f
             isAllCaps = false
-            background = rounded(color(R.color.accent_container), 24)
+            background = UiMotion.rippleBackground(
+                this@MainActivity, color(R.color.accent_container), 24,
+                color(R.color.accent)
+            )
             setTextColor(color(R.color.on_surface))
+            UiMotion.pressFeedback(this)
             contentDescription = label
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(

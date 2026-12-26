@@ -33,6 +33,7 @@ import android.widget.TextView
  */
 class InCallActivity : Activity() {
 
+    private lateinit var avatarBox: android.widget.FrameLayout
     private lateinit var avatarImage: ImageView
     private lateinit var avatarInitial: TextView
     private lateinit var callerText: TextView
@@ -52,6 +53,8 @@ class InCallActivity : Activity() {
     private lateinit var keypadButton: Button
 
     private var dtmfVisible = false
+    private var lastStateText: String? = null
+    private var dtmfWasVisible = false
     private var identityNumber: String? = null
     private var identity: CallerIdentity = CallerIdentity(null, null)
 
@@ -92,7 +95,9 @@ class InCallActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CallSession.bind(this)
-        setContentView(buildUi())
+        val ui = buildUi()
+        setContentView(ui)
+        UiMotion.enterPanel(ui, true)
         registerReceiver(
             lockReceiver,
             IntentFilter().apply {
@@ -123,6 +128,7 @@ class InCallActivity : Activity() {
         } catch (_: RuntimeException) {
         }
         timerHandler.removeCallbacks(timerRunnable)
+        if (::avatarBox.isInitialized) UiMotion.stopPulse(avatarBox)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
         }
@@ -146,13 +152,16 @@ class InCallActivity : Activity() {
             View(this),
             LinearLayout.LayoutParams(1, 0, 0.6f)
         )
-        val avatarBox = android.widget.FrameLayout(this)
+        avatarBox = android.widget.FrameLayout(this)
         avatarInitial = TextView(this).apply {
             textSize = 44f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(color(R.color.accent), 56)
+            background = UiMotion.gradientBackground(
+                this@InCallActivity, color(R.color.primary_violet),
+                color(R.color.accent), 56
+            )
         }
         avatarImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -303,8 +312,12 @@ class InCallActivity : Activity() {
             textSize = 18f
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(color(R.color.call_green), 40)
+            background = UiMotion.gradientBackground(
+                this@InCallActivity, color(R.color.call_green),
+                color(R.color.call_green_dark), 40
+            )
             setTextColor(color(R.color.on_call_action))
+            UiMotion.pressFeedback(this)
             contentDescription = "رد على المكالمة"
             setOnClickListener { CallSession.answer() }
         }
@@ -319,8 +332,12 @@ class InCallActivity : Activity() {
             textSize = 18f
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
-            background = rounded(color(R.color.call_red), 40)
+            background = UiMotion.gradientBackground(
+                this@InCallActivity, color(R.color.call_red),
+                color(R.color.call_red_dark), 40
+            )
             setTextColor(color(R.color.on_call_action))
+            UiMotion.pressFeedback(this)
             contentDescription = "إنهاء المكالمة"
             setOnClickListener { CallSession.rejectOrEnd() }
         }
@@ -349,8 +366,12 @@ class InCallActivity : Activity() {
                     text = digit.toString()
                     textSize = 20f
                     isAllCaps = false
-                    background = rounded(color(R.color.surface_variant), 28)
+                    background = UiMotion.rippleBackground(
+                        this@InCallActivity, color(R.color.surface_variant), 28,
+                        color(R.color.accent_container)
+                    )
                     setTextColor(color(R.color.on_surface))
+                    UiMotion.pressFeedback(this)
                     contentDescription = "رقم $digit"
                     setOnClickListener {
                         val call = CallSession.currentCall ?: return@setOnClickListener
@@ -384,8 +405,12 @@ class InCallActivity : Activity() {
             text = label
             textSize = 13f
             isAllCaps = false
-            background = rounded(color(R.color.surface_variant), 32)
+            background = UiMotion.rippleBackground(
+                this@InCallActivity, color(R.color.surface_variant), 32,
+                color(R.color.accent_container)
+            )
             setTextColor(color(R.color.on_surface))
+            UiMotion.pressFeedback(this)
             contentDescription = label
             setOnClickListener { onClick() }
         }
@@ -470,13 +495,22 @@ class InCallActivity : Activity() {
             Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
             else -> "مكالمة"
         }
-        stateText.text = buildString {
+        val newStateText = buildString {
             append(direction)
             append(" — ")
             append(stateName(call.state))
             if (simLabel != null) {
                 append(" • ")
                 append(simLabel)
+            }
+        }
+        if (newStateText != lastStateText) {
+            val first = lastStateText == null
+            lastStateText = newStateText
+            if (first) {
+                stateText.text = newStateText
+            } else {
+                UiMotion.fadeSwap(stateText) { stateText.text = newStateText }
             }
         }
 
@@ -511,6 +545,20 @@ class InCallActivity : Activity() {
         controlsRow.visibility = if (inCall) View.VISIBLE else View.GONE
         dtmfPanel.visibility =
             if (inCall && dtmfVisible) View.VISIBLE else View.GONE
+        if (dtmfPanel.visibility == View.VISIBLE && !dtmfWasVisible) {
+            UiMotion.enterPanel(dtmfPanel, true)
+        }
+        dtmfWasVisible = dtmfPanel.visibility == View.VISIBLE
+        // Avatar breathes while ringing/dialing, settles once active
+        // (seq 487 motion pass).
+        if (call.state == Call.STATE_RINGING ||
+            call.state == Call.STATE_DIALING ||
+            call.state == Call.STATE_CONNECTING
+        ) {
+            UiMotion.startPulse(avatarBox)
+        } else {
+            UiMotion.stopPulse(avatarBox)
+        }
 
         val audio = CallSession.audioState
         setToggle(muteButton, audio?.isMuted == true, "كتم")
@@ -543,9 +591,11 @@ class InCallActivity : Activity() {
     }
 
     private fun setToggle(button: Button, active: Boolean, label: String) {
-        button.background = rounded(
+        button.background = UiMotion.rippleBackground(
+            this,
             color(if (active) R.color.accent_container else R.color.surface_variant),
-            32
+            32,
+            color(R.color.accent_container)
         )
         button.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         button.contentDescription =

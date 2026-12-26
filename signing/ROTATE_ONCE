@@ -1,0 +1,9 @@
+One-time signing-key rotation marker (Pachat seq 492-501).
+
+The first signing key and its passwords were in repository history, so
+Ahmed retired that key. The first push CI run that sees this file
+generates the replacement key once from the DIALER_* GitHub Secrets,
+commits the new keystore Base64, and deletes this marker in the same
+commit. Do not recreate this file unless the key is retired again:
+regenerating would change the signing identity and force another
+uninstall/reinstall.

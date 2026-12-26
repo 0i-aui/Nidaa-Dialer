@@ -33,30 +33,9 @@ class DialPrefs(context: Context) {
             prefs.edit().putString(KEY_SELECTED_SIM, value).apply()
         }
 
-    /**
-     * Result of the last NotificationManager.canPostPromotedNotifications()
-     * check (API 36+, the Live Update path behind Samsung's Now Bar),
-     * recorded for the on-screen diagnostics only. Null until checked.
-     * A false result never blocks the classic call notification.
-     */
-    var promotedNotificationsAllowed: Boolean?
-        get() = if (prefs.contains(KEY_PROMOTED)) {
-            prefs.getBoolean(KEY_PROMOTED, false)
-        } else {
-            null
-        }
-        set(value) {
-            if (value == null) {
-                prefs.edit().remove(KEY_PROMOTED).apply()
-            } else {
-                prefs.edit().putBoolean(KEY_PROMOTED, value).apply()
-            }
-        }
-
     private companion object {
         const val PREFS_NAME = "dialer_prefs"
         const val KEY_DISABLE_PROXIMITY = "disable_proximity_screen_off"
         const val KEY_SELECTED_SIM = "selected_sim_key"
-        const val KEY_PROMOTED = "promoted_notifications_allowed"
     }
 }

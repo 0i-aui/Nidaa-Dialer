@@ -18,16 +18,32 @@ android {
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 7
-        versionName = "0.2.2"
+        versionCode = 8
+        versionName = "0.2.3"
     }
 
-    // Stable dedicated signing key kept in this private repo (option B,
-    // Ahmed, Pachat seq 480): CI debug keys differ per runner, which
-    // forced an uninstall before every update. Move to GitHub Secrets
-    // before sharing/publishing or adding anyone to the repo.
+    // Dedicated signing key, rotated once after the first key and its
+    // passwords were found in repository history (Pachat seq 492-501:
+    // Ahmed retired the old key; one uninstall/reinstall follows).
+    // The keystore stays in this private repo so CI builds install
+    // over previous builds, but its passwords are never tracked:
+    // CI reads them from GitHub Secrets via the environment, local
+    // builds from the git-ignored local.properties. Move the keystore
+    // itself into Secrets before sharing/publishing or adding anyone.
     signingConfigs {
         create("stable") {
+            val localProps = java.util.Properties()
+            val localFile = rootProject.file("local.properties")
+            if (localFile.exists()) {
+                localFile.inputStream().use { localProps.load(it) }
+            }
+            fun secret(env: String, prop: String): String =
+                System.getenv(env)?.takeIf { it.isNotBlank() }
+                    ?: localProps.getProperty(prop)?.takeIf { it.isNotBlank() }
+                    ?: throw GradleException(
+                        "Missing signing secret: set $env in the environment " +
+                            "(GitHub Secrets in CI) or $prop in local.properties"
+                    )
             val encoded = rootProject.file("signing/dialer.keystore.b64")
             val decoded = layout.buildDirectory
                 .file("signing/dialer.keystore").get().asFile
@@ -36,9 +52,9 @@ android {
                 Base64.getMimeDecoder().decode(encoded.readText())
             )
             storeFile = decoded
-            storePassword = "uyGZKvlC2cdWJNjilfnABjIJwMtYLnCA"
-            keyAlias = "dialer"
-            keyPassword = "uyGZKvlC2cdWJNjilfnABjIJwMtYLnCA"
+            storePassword = secret("DIALER_STORE_PASSWORD", "dialer.storePassword")
+            keyAlias = secret("DIALER_KEY_ALIAS", "dialer.keyAlias")
+            keyPassword = secret("DIALER_KEY_PASSWORD", "dialer.keyPassword")
         }
     }
 
