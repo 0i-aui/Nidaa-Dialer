@@ -147,9 +147,12 @@ object CallNotification {
         // colorized classic form (Cue verification, seq 432).
         // Promotion is for ongoing calls the user started; an answered
         // incoming call stays on the classic notification (seq 441).
-        val promoted = Build.VERSION.SDK_INT >= 36 && !ringing &&
-            details?.callDirection == Call.Details.DIRECTION_OUTGOING &&
-            promotedAllowed(context)
+        // No Live Update promotion: on Ahmed's device the promoted
+        // outgoing call left no entry in the notification shade at
+        // all, while the incoming classic notification showed
+        // (seq 470). The classic ongoing notification in the shade
+        // is the requirement, for outgoing and incoming alike.
+        val promoted = false
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(displayName)
