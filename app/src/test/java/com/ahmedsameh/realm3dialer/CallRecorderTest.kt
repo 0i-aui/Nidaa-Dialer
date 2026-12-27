@@ -7,6 +7,19 @@ import org.junit.Test
 class CallRecorderTest {
 
     @Test
+    fun recordingFileKeyPrefersSafUri() {
+        val uri = android.net.Uri.parse("content://example/recording.m4a")
+        val recording = CallRecorder.RecordingFile(
+            file = null,
+            uri = uri,
+            name = "recording.m4a",
+            lastModifiedMillis = 1L,
+            sizeBytes = 2L
+        )
+        assertEquals(uri.toString(), recording.key)
+    }
+
+    @Test
     fun buildsSafeFileNameWithNumber() {
         val name = CallRecorder.buildFileName("+20 100-123-4567", 1_700_000_000_000L)
         assertTrue(name.startsWith("call_"))

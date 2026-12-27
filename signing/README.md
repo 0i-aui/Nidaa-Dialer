@@ -6,11 +6,12 @@ an uninstall (each CI runner otherwise generates a different debug key).
 
 The first key and its passwords were committed in repository history,
 so Ahmed retired it: anyone who could read the history could sign
-updates with it. The replacement key was generated once inside CI
-from GitHub Secrets (`DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`,
-`DIALER_KEY_PASSWORD`) — its passwords have never been in a tracked
-file or passed through any agent. Gradle reads them from the
-environment in CI, or from the git-ignored `local.properties`
+updates with it. The replacement key is read in CI from GitHub Secrets
+(`DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`, `DIALER_KEY_PASSWORD`) —
+never hard-code these values in workflow files. A previous workflow
+revision exposed the replacement passwords in Git history; rotate all
+three GitHub Secrets before creating another release. Gradle reads them
+from the environment in CI, or from the git-ignored `local.properties`
 (`dialer.storePassword`, `dialer.keyAlias`, `dialer.keyPassword`) for
 local builds. Rotating meant one uninstall/reinstall on Ahmed's
 phone; updates after that install over the previous build again.

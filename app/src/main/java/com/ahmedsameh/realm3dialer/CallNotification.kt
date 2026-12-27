@@ -107,16 +107,10 @@ object CallNotification {
         // not even resolve the contact until unlock.
         val keyguardLocked = context.getSystemService(KeyguardManager::class.java)
             ?.isKeyguardLocked == true
-        val identity = if (keyguardLocked) {
-            CallerIdentity(null, null)
-        } else {
-            ContactLookup.lookup(context, number)
-        }
         val displayName = if (keyguardLocked) {
             "متصل"
         } else {
-            identity.displayName
-                ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+            details?.callerDisplayName?.takeIf { it.isNotBlank() }
                 ?: number
                 ?: "رقم مخفي أو غير معروف"
         }

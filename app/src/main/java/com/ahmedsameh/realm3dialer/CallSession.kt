@@ -86,7 +86,17 @@ object CallSession {
 
     @Synchronized
     fun detachService(inCallService: InCallService) {
-        if (service === inCallService) service = null
+        if (service !== inCallService) return
+        service = null
+        callbacks.forEach { (call, callback) ->
+            runCatching { call.unregisterCallback(callback) }
+        }
+        callbacks.clear()
+        calls.clear()
+        recordingCall = null
+        if (CallRecorder.isRecording) CallRecorder.stop()
+        proximity?.release(waitForNoProximity = true)
+        audioState = null
     }
 
     @Synchronized
@@ -141,6 +151,19 @@ object CallSession {
         callbacks[call] = callback
         call.registerCallback(callback)
         calls.add(call)
+        // Telecom may deliver an already-active call after the service is
+        // rebound. In that case no state callback is guaranteed to arrive.
+        if (call.state == Call.STATE_ACTIVE &&
+            prefs?.autoRecordCalls == true &&
+            !CallRecorder.isRecording &&
+            recordingCall == null
+        ) {
+            appContext?.let { ctx ->
+                if (CallRecorder.start(ctx, call.details?.handle?.schemeSpecificPart)) {
+                    recordingCall = call
+                }
+            }
+        }
         applyProximityLocked()
         notifyChangedLocked()
     }
@@ -229,6 +252,13 @@ object CallSession {
             return false
         }
         val call = pickCurrentLocked()
+        if (call == null ||
+            (call.state != Call.STATE_ACTIVE && call.state != Call.STATE_HOLDING)
+        ) {
+            CallRecorder.clearError()
+            notifyChangedLocked()
+            return false
+        }
         val number = call?.details?.handle?.schemeSpecificPart
         val started = CallRecorder.start(context, number)
         if (started) recordingCall = call

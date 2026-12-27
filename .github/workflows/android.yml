@@ -65,10 +65,14 @@ jobs:
       - name: Build signed release APK
         if: github.event_name == 'workflow_dispatch'
         env:
-          DIALER_STORE_PASSWORD: D1aler-Release-0.8.0-2026
-          DIALER_KEY_ALIAS: dialer-release-v2
-          DIALER_KEY_PASSWORD: D1aler-Release-0.8.0-2026
-        run: ./gradlew assembleRelease --no-daemon
+          DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
+          DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
+          DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
+        run: |
+          test -n "$DIALER_STORE_PASSWORD" || { echo 'Missing DIALER_STORE_PASSWORD GitHub Secret'; exit 1; }
+          test -n "$DIALER_KEY_ALIAS" || { echo 'Missing DIALER_KEY_ALIAS GitHub Secret'; exit 1; }
+          test -n "$DIALER_KEY_PASSWORD" || { echo 'Missing DIALER_KEY_PASSWORD GitHub Secret'; exit 1; }
+          ./gradlew assembleRelease --no-daemon
 
       - name: Upload signed release APK
         if: github.event_name == 'workflow_dispatch'

@@ -727,7 +727,12 @@ class InCallActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_RECORD_AUDIO) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                CallSession.toggleRecording(this)
+                val call = CallSession.currentCall
+                if (call?.state == Call.STATE_ACTIVE ||
+                    call?.state == Call.STATE_HOLDING
+                ) {
+                    CallSession.toggleRecording(this)
+                }
             }
             refresh()
         }

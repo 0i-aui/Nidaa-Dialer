@@ -95,6 +95,12 @@ android {
             )
         }
     }
+    // This is a sideloaded Android 10 / Realme UI 1 build, not a Play Store
+    // upload. Keep targetSdk 29 intentional without failing release lint on
+    // Play-policy-only expiry guidance.
+    lint {
+        disable += "ExpiredTargetSdkVersion"
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

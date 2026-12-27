@@ -41,6 +41,7 @@ object CallRecorder {
     private var activeFile: File? = null
     private var activeUri: Uri? = null
     private var activeDescriptor: ParcelFileDescriptor? = null
+    private var recordingContext: Context? = null
     private var audioManager: AudioManager? = null
     private var previousAudioMode: Int? = null
 
@@ -109,6 +110,7 @@ object CallRecorder {
                     activeFile = outputFile
                     activeUri = outputUri
                     activeDescriptor = descriptor
+                    recordingContext = context.applicationContext
                     isRecording = true
                     startElapsedMillis = SystemClock.elapsedRealtime()
                     activeSourceLabel = label
@@ -173,6 +175,9 @@ object CallRecorder {
             try { mr.stop() } catch (_: RuntimeException) {
                 stopFailed = true
                 if (file != null && file.exists() && file.length() < 1024L) file.delete()
+                if (uri != null) {
+                    runCatching { recordingContext?.contentResolver?.delete(uri, null, null) }
+                }
             } finally {
                 runCatching { mr.reset() }
                 runCatching { mr.release() }
@@ -180,6 +185,7 @@ object CallRecorder {
         }
         descriptor?.close()
         restoreAudioMode()
+        recordingContext = null
         if (stopFailed && uri != null) {
             lastError = "تعذّر إنهاء ملف التسجيل؛ قد يكون الملف غير صالح."
         }
