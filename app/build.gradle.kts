@@ -62,6 +62,12 @@ android {
     }
 
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (signingSecrets != null) {
             create("stable") {
                 val encoded = rootProject.file("signing/dialer.keystore.b64")
@@ -81,8 +87,10 @@ android {
 
     buildTypes {
         debug {
-            if (signingSecrets != null) {
-                signingConfig = signingConfigs.getByName("stable")
+            signingConfig = if (signingSecrets != null) {
+                signingConfigs.getByName("stable")
+            } else {
+                signingConfigs.getByName("debugConfig")
             }
         }
         release {
