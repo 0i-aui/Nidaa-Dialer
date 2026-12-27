@@ -25,6 +25,10 @@
     <!-- Only ever taken as PROXIMITY_SCREEN_OFF_WAKE_LOCK when the
          keep-screen-on toggle is off; see ProximityController. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Keeps DialerInCallService and its notification controls alive
+         when the user exits the app or swipes it away during a call. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <!-- Deliberately NOT requested: INTERNET, location, storage, SMS. -->
 
     <uses-feature
@@ -93,6 +97,7 @@
         <service
             android:name=".DialerInCallService"
             android:exported="true"
+            android:foregroundServiceType="phoneCall"
             android:label="@string/incall_service_label"
             android:permission="android.permission.BIND_INCALL_SERVICE">
             <intent-filter>

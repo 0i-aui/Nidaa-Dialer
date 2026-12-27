@@ -1,67 +1,83 @@
 package com.ahmedsameh.realm3dialer
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
-import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.SystemClock
 import android.telecom.Call
+import android.telecom.CallAudioState
 
 /**
- * The call notification: the piece that puts the ongoing call in the
- * status bar and on the lock screen.
+ * The call notification: keeps incoming, outgoing dialing, active, and held
+ * calls alive and fully controllable in the notification shade and on the
+ * lock screen even after the user leaves the app.
  *
- * Target baseline is Realme 3 / Android 10 / API 29 (Ahmed, seq 371/374),
- * so the classic ongoing notification with actions is the real path and
- * must work there. CallStyle (API 31+) is a guarded enhancement for
- * newer phones. Live Update promotion is deliberately off: on Ahmed's
- * device the promoted outgoing call left no entry in the notification
- * shade at all (seq 470), and the classic ongoing notification in the
- * shade is the requirement for outgoing and incoming alike.
+ * - API 29 / 30 (Realme 3 / Android 10 baseline): classic ongoing notification
+ *   with up to 3 icon+label actions:
+ *     - Ringing: Answer, Reject, Silence
+ *     - Dialing / Active / Holding: Mute/Unmute, Speaker/Earpiece, Cancel/End
+ * - API 31+: native CallStyle (which supplies Answer/Decline or Hang Up) plus
+ *   up to 2 custom actions (Silence for ringing; Mute/Unmute & Speaker/Earpiece
+ *   for outgoing/active/held calls), matching Android's CallStyle template cap.
  *
- * Privacy: the lock-screen public version never carries the caller's name
- * or number (seq 369/407), whatever the system privacy setting says.
+ * Privacy: the lock-screen public version and locked-state full version never
+ * carry the caller's name, number, or SIM label.
  */
 object CallNotification {
 
     const val ACTION_ANSWER = "com.ahmedsameh.realm3dialer.action.ANSWER"
     const val ACTION_REJECT = "com.ahmedsameh.realm3dialer.action.REJECT"
     const val ACTION_END = "com.ahmedsameh.realm3dialer.action.END"
+    const val ACTION_TOGGLE_MUTE = "com.ahmedsameh.realm3dialer.action.TOGGLE_MUTE"
+    const val ACTION_TOGGLE_SPEAKER = "com.ahmedsameh.realm3dialer.action.TOGGLE_SPEAKER"
+    const val ACTION_SILENCE = "com.ahmedsameh.realm3dialer.action.SILENCE"
 
+    internal const val NOTIFICATION_ID = 1001
     private const val CHANNEL_ID = "calls"
-    private const val NOTIFICATION_ID = 1001
 
-    fun update(context: Context, call: Call?) {
+    fun update(
+        context: Context,
+        call: Call?,
+        audioState: CallAudioState? = CallSession.audioState,
+        contactName: String? = null,
+        ringerSilenced: Boolean = CallSession.isRingerSilenced,
+        foregroundHost: DialerInCallService? = null
+    ) {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager == null) {
-            // Never silent: a missing manager is exactly the kind of
-            // delivery gap the diagnostics exist to explain (seq 489).
             CallSession.logDiagnostic("notification skipped: no NotificationManager")
             return
         }
         if (call == null || call.state == Call.STATE_DISCONNECTED) {
+            foregroundHost?.demoteForeground()
             manager.cancel(NOTIFICATION_ID)
             CallSession.logDiagnostic("notification cancelled id=$NOTIFICATION_ID")
             return
         }
         ensureChannel(manager)
-        try {
-            manager.notify(NOTIFICATION_ID, build(context, call))
-            CallSession.logDiagnostic(
-                "notification posted id=$NOTIFICATION_ID direction=" +
-                    call.details?.callDirection + " state=" + call.state
-            )
-        } catch (e: RuntimeException) {
-            CallSession.logDiagnostic(
-                "notification post failed: " + e.javaClass.simpleName
-            )
-            // A refused notification must never take the call down with it;
-            // the in-call activity is still the primary surface.
+        val notification = build(context, call, audioState, contactName, ringerSilenced)
+        val promoted = foregroundHost?.promoteForeground(notification) == true
+        if (!promoted) {
+            try {
+                manager.notify(NOTIFICATION_ID, notification)
+            } catch (e: RuntimeException) {
+                CallSession.logDiagnostic(
+                    "notification post failed: " + e.javaClass.simpleName
+                )
+                return
+            }
         }
+        CallSession.logDiagnostic(
+            "notification posted id=$NOTIFICATION_ID fg=$promoted direction=" +
+                call.details?.callDirection + " state=" + call.state
+        )
     }
 
     fun cancel(context: Context) {
@@ -71,12 +87,10 @@ object CallNotification {
     }
 
     /**
-     * Creates the call channel up front, at app start (Instinct, seq 444).
-     * With targetSdk 29, Android 13+ shows the notification-permission
-     * prompt itself when the first activity starts after the first
-     * channel is created; creating it here, during setup, keeps that
-     * prompt out of an incoming call. update() still calls this as a
-     * fallback. Raising targetSdk is the long-term fix.
+     * Creates the call channel up front, at app start. With targetSdk 29,
+     * Android 13+ shows the notification-permission prompt when the first
+     * activity starts after the first channel is created; creating it here
+     * keeps that prompt out of an incoming call.
      */
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -91,27 +105,41 @@ object CallNotification {
             "المكالمات",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "إشعار المكالمة الواردة والجارية"
+            description = "إشعار والتحكم بالمكالمة الواردة والصادرة والجارية"
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
     }
 
-    private fun build(context: Context, call: Call): Notification {
-        val ringing = call.state == Call.STATE_RINGING
+    private fun build(
+        context: Context,
+        call: Call,
+        audioState: CallAudioState?,
+        contactName: String?,
+        ringerSilenced: Boolean
+    ): Notification {
+        val state = call.state
+        val ringing = state == Call.STATE_RINGING
+        val dialing = state == Call.STATE_DIALING ||
+            state == Call.STATE_CONNECTING ||
+            state == Call.STATE_NEW
+        val holding = state == Call.STATE_HOLDING
+        val isMuted = audioState?.isMuted == true
+        val route = audioState?.route
+        val isSpeaker = route == CallAudioState.ROUTE_SPEAKER
+        val isBluetooth = route == CallAudioState.ROUTE_BLUETOOTH
+
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
-        // No identity work at all while locked (seq 436): the public
-        // version hides it on the lock screen, and the full version must
-        // not even resolve the contact until unlock.
         val keyguardLocked = context.getSystemService(KeyguardManager::class.java)
             ?.isKeyguardLocked == true
         val displayName = if (keyguardLocked) {
             "نداء"
         } else {
-            details?.callerDisplayName?.takeIf { it.isNotBlank() }
-                ?: number
+            contactName?.takeIf { it.isNotBlank() }
+                ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+                ?: number?.takeIf { it.isNotBlank() }
                 ?: "رقم مخفي أو غير معروف"
         }
         val simLabel = if (keyguardLocked) {
@@ -128,36 +156,55 @@ object CallNotification {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
         val answerIntent = actionIntent(context, ACTION_ANSWER, 1)
         val rejectIntent = actionIntent(context, ACTION_REJECT, 2)
         val endIntent = actionIntent(context, ACTION_END, 3)
+        val muteIntent = actionIntent(context, ACTION_TOGGLE_MUTE, 4)
+        val speakerIntent = actionIntent(context, ACTION_TOGGLE_SPEAKER, 5)
+        val silenceIntent = actionIntent(context, ACTION_SILENCE, 6)
 
         val stateLine = when {
+            ringing && ringerSilenced -> "مكالمة واردة • الرنين صامت"
             ringing -> "مكالمة واردة"
-            call.state == Call.STATE_DIALING ||
-                call.state == Call.STATE_CONNECTING -> "جارٍ الاتصال…"
-            call.state == Call.STATE_HOLDING -> "المكالمة في الانتظار"
+            dialing -> "جارٍ الاتصال…"
+            holding -> "المكالمة في الانتظار"
+            state == Call.STATE_DISCONNECTING -> "جارٍ الإنهاء…"
             else -> "مكالمة جارية"
         }
-        val recSuffix = when {
-            CallRecorder.isRecording && CallRecorder.isPaused -> " • التسجيل متوقف مؤقتًا"
-            CallRecorder.isRecording -> " • جاري التسجيل"
-            else -> ""
+        val parts = mutableListOf(stateLine)
+        if (!simLabel.isNullOrBlank()) parts.add(simLabel)
+        if (!ringing) {
+            if (isMuted) parts.add("مكتوم")
+            if (isSpeaker) parts.add("مكبر الصوت")
+            else if (isBluetooth) parts.add("بلوتوث")
         }
-        val text = (if (simLabel != null) "$stateLine • $simLabel" else stateLine) + recSuffix
+        if (CallRecorder.isRecording) {
+            parts.add(if (CallRecorder.isPaused) "التسجيل متوقف مؤقتًا" else "جاري التسجيل")
+        }
+        val text = parts.joinToString(" • ")
 
-        // Lock-screen-safe version: no name, no number, ever.
+        // Lock-screen-safe version: no name, no number, no SIM, ever.
+        val publicStateLine = when {
+            ringing -> "مكالمة واردة"
+            dialing -> "جارٍ الاتصال…"
+            holding -> "المكالمة في الانتظار"
+            else -> "مكالمة جارية"
+        }
         val publicVersion = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
-            .setContentTitle(stateLine)
+            .setContentTitle(publicStateLine)
             .setContentText("نداء")
             .setContentIntent(openIntent)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOngoing(true)
             .build()
 
-        val notifColor = if (CallRecorder.isRecording) {
-            context.getColor(R.color.call_red)
-        } else {
-            context.getColor(R.color.call_green)
+        val notifColor = when {
+            CallRecorder.isRecording -> context.getColor(R.color.call_red)
+            holding -> context.getColor(R.color.warning_amber)
+            dialing -> context.getColor(R.color.accent)
+            else -> context.getColor(R.color.call_green)
         }
 
         val builder = Notification.Builder(context, CHANNEL_ID)
@@ -169,42 +216,52 @@ object CallNotification {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
+            .setAutoCancel(false)
             .setColorized(true)
             .setColor(notifColor)
             .setOnlyAlertOnce(true)
 
+        val muteLabel = if (isMuted) "إلغاء الكتم" else "كتم"
+        val muteIcon = if (isMuted) R.drawable.ic_mic else R.drawable.ic_mic_off
+        val speakerLabel = if (isSpeaker) "السماعة" else "مكبر"
+        val speakerIcon = if (isSpeaker) R.drawable.ic_volume_up else R.drawable.ic_speaker
+        val endLabel = if (dialing) "إلغاء" else "إنهاء"
+
         if (ringing) {
-            // Full-screen intent is how a ringing call takes the lock
-            // screen on API 29; USE_FULL_SCREEN_INTENT is declared for
-            // it. From API 34 it is an appop: check canUseFullScreenIntent
-            // and fall back to the plain high-importance notification
-            // when revoked (seq 432).
             if (canUseFullScreenIntent(context)) {
                 builder.setFullScreenIntent(openIntent, true)
             }
-            // On API 31+ CallStyle supplies its own answer/decline
-            // actions; adding the classic ones too duplicated them in
-            // the shade (Ahmed's screenshot, seq 467). Classic actions
-            // are the pre-31 path only.
             if (Build.VERSION.SDK_INT < 31) {
-                builder.addAction(
-                    Notification.Action.Builder(null, "رفض", rejectIntent).build()
-                )
-                builder.addAction(
-                    Notification.Action.Builder(null, "رد", answerIntent).build()
-                )
+                builder.addAction(action(context, R.drawable.ic_call_end, "رفض", rejectIntent))
+                builder.addAction(action(context, R.drawable.ic_phone, "رد", answerIntent))
+                if (!ringerSilenced) {
+                    builder.addAction(action(context, R.drawable.ic_volume_off, "إسكات", silenceIntent))
+                }
+            } else if (!ringerSilenced) {
+                // CallStyle supplies Answer/Decline; add Silence as the single custom action.
+                builder.addAction(action(context, R.drawable.ic_volume_off, "إسكات", silenceIntent))
             }
-        } else if (Build.VERSION.SDK_INT < 31) {
-            builder.addAction(
-                Notification.Action.Builder(null, "إنهاء", endIntent).build()
-            )
+        } else {
+            // Mute and Speaker work across both API 29 classic and API 31+ CallStyle (2 custom slots).
+            builder.addAction(action(context, muteIcon, muteLabel, muteIntent))
+            builder.addAction(action(context, speakerIcon, speakerLabel, speakerIntent))
+            if (Build.VERSION.SDK_INT < 31) {
+                builder.addAction(action(context, R.drawable.ic_call_end, endLabel, endIntent))
+            }
         }
 
+        // Convert Telecom connect timestamp to wall-clock epoch millis so the
+        // notification chronometer counts accurately across APIs and OEM builds.
         val connectTime = details?.connectTimeMillis ?: 0L
-        if (!ringing && connectTime > 0L) {
-            builder.setWhen(connectTime)
+        if (!ringing && !dialing && !holding && connectTime > 0L) {
+            val nowWall = System.currentTimeMillis()
+            val elapsed = CallDuration.elapsedMillis(connectTime, nowWall, SystemClock.elapsedRealtime())
+            builder.setWhen(nowWall - elapsed)
             builder.setShowWhen(true)
             builder.setUsesChronometer(true)
+        } else {
+            builder.setUsesChronometer(false)
+            builder.setShowWhen(false)
         }
 
         if (Build.VERSION.SDK_INT >= 31) {
@@ -213,7 +270,18 @@ object CallNotification {
         return builder.build()
     }
 
-    /** API 31+ CallStyle; the classic actions above stay as the fallback. */
+    private fun action(
+        context: Context,
+        iconRes: Int,
+        title: String,
+        pendingIntent: PendingIntent
+    ): Notification.Action = Notification.Action.Builder(
+        Icon.createWithResource(context, iconRes),
+        title,
+        pendingIntent
+    ).build()
+
+    /** API 31+ CallStyle; classic actions above handle API 29/30 and custom controls. */
     private fun applyCallStyle(
         builder: Notification.Builder,
         displayName: String,

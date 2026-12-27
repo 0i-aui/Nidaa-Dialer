@@ -150,6 +150,7 @@ class InCallActivity : Activity() {
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     identityHiddenByScreenOff = false
+                    CallSession.ensureNotification(this@InCallActivity)
                 }
             }
             refresh()
@@ -219,8 +220,17 @@ class InCallActivity : Activity() {
             refresh()
             return
         }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+        // Keep the call running in the notification shade and return to the
+        // previous app or Home screen instead of destroying the call screen.
+        minimizeToNotification()
+    }
+
+    private fun minimizeToNotification() {
+        CallSession.ensureNotification(this)
+        if (!moveTaskToBack(true)) {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
     }
 
     // ------------------------------------------------------------------
@@ -294,7 +304,38 @@ class InCallActivity : Activity() {
     }
 
     private fun buildTopHeaderBar(): View {
-        val row = LinearLayout(this).apply {
+        val row = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        val minimizeBtn = ImageButton(this).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setImageDrawable(
+                UiKit.tintedIcon(this@InCallActivity, R.drawable.ic_chevron_down, color(R.color.on_surface), 22)
+            )
+            background = UiKit.rippleOval(
+                this@InCallActivity,
+                color(R.color.incall_dock_bg),
+                color(R.color.accent_ripple),
+                color(R.color.incall_dock_stroke),
+                1f
+            )
+            elevation = dp(1).toFloat()
+            contentDescription = "تصغير المكالمة إلى لوحة الإشعارات"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                minimizeToNotification()
+            }
+        }
+        row.addView(
+            minimizeBtn,
+            FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL)
+        )
+
+        val centerGroup = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
@@ -325,7 +366,7 @@ class InCallActivity : Activity() {
             setTextColor(color(R.color.on_surface))
         }
         statusHeaderPill.addView(statusHeaderText)
-        row.addView(statusHeaderPill)
+        centerGroup.addView(statusHeaderPill)
 
         simBadge = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -357,12 +398,21 @@ class InCallActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         simBadge.addView(simBadgeText)
-        row.addView(
+        centerGroup.addView(
             simBadge,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dp(8) }
+        )
+
+        row.addView(
+            centerGroup,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
         )
 
         return row
@@ -1252,9 +1302,12 @@ class InCallActivity : Activity() {
         }
         if (call !== lastCallRef) {
             lastCallRef = call
-            ringerSilenced = false
+            ringerSilenced = CallSession.isRingerSilenced
             dtmfHistory.setLength(0)
             if (::dtmfDigitsText.isInitialized) dtmfDigitsText.text = ""
+            updateSilenceChipUi()
+        } else if (ringerSilenced != CallSession.isRingerSilenced) {
+            ringerSilenced = CallSession.isRingerSilenced
             updateSilenceChipUi()
         }
 

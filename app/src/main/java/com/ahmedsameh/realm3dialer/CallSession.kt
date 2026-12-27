@@ -1,11 +1,14 @@
 package com.ahmedsameh.realm3dialer
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.media.AudioManager
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
 import android.telecom.VideoProfile
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 
 /**
  * Holds the live telecom calls for the in-call UI and notification.
@@ -38,6 +41,24 @@ object CallSession {
     @Volatile
     var listener: (() -> Unit)? = null
 
+    private val extraListeners = CopyOnWriteArraySet<() -> Unit>()
+
+    fun addListener(l: () -> Unit) {
+        extraListeners.add(l)
+    }
+
+    fun removeListener(l: () -> Unit) {
+        extraListeners.remove(l)
+    }
+
+    @Volatile
+    var isRingerSilenced: Boolean = false
+        private set
+
+    private val lookupExecutor = Executors.newSingleThreadExecutor()
+    private val contactNameCache = mutableMapOf<String, String>()
+    private val pendingLookups = mutableSetOf<String>()
+
     private var prefs: DialPrefs? = null
     /** The single Call instance currently associated with the recorder. */
     private var recordingCall: Call? = null
@@ -47,6 +68,10 @@ object CallSession {
     private var proximity: ProximityController? = null
     private var announcedCall: Call? = null
     private var cubeFallbackDoneForCall: Call? = null
+
+    @Synchronized
+    fun resolvedContactName(number: String?): String? =
+        if (number.isNullOrBlank()) null else contactNameCache[number]
 
     fun logDiagnostic(event: String) {
         synchronized(diagnosticLock) {
@@ -102,6 +127,9 @@ object CallSession {
         calls.clear()
         announcedCall = null
         cubeFallbackDoneForCall = null
+        isRingerSilenced = false
+        contactNameCache.clear()
+        pendingLookups.clear()
         CallerAnnouncer.stop()
         proximity?.release(waitForNoProximity = true)
         audioState = null
@@ -126,6 +154,7 @@ object CallSession {
                                 CallerAnnouncer.stop()
                             }
                         } else if (state == Call.STATE_ACTIVE || state == Call.STATE_HOLDING) {
+                            isRingerSilenced = false
                             if (announcedCall === c) {
                                 announcedCall = null
                                 CallerAnnouncer.stop()
@@ -159,13 +188,19 @@ object CallSession {
                 }
 
                 override fun onDetailsChanged(c: Call, details: Call.Details) {
-                    val detailsSnapshot = synchronized(this@CallSession) { snapshotLocked() }
+                    val detailsSnapshot = synchronized(this@CallSession) {
+                        scheduleContactLookupLocked(c)
+                        snapshotLocked()
+                    }
                     dispatchSnapshot(detailsSnapshot)
                 }
             }
             callbacks[call] = callback
             call.registerCallback(callback)
             calls.add(call)
+            if (call.state == Call.STATE_RINGING) {
+                isRingerSilenced = false
+            }
             if (call.state == Call.STATE_RINGING && announcedCall !== call) {
                 announcedCall = call
                 val ctx = appContext
@@ -184,6 +219,7 @@ object CallSession {
                     startRecordingWithAssistLocked(ctx, call)
                 }
             }
+            scheduleContactLookupLocked(call)
             applyProximityLocked()
             snapshotLocked()
         }
@@ -209,7 +245,13 @@ object CallSession {
                 stopRecordingAndRestoreRouteLocked()
                 CallRecorder.clearError()
                 audioState = null
+                isRingerSilenced = false
+                contactNameCache.clear()
+                pendingLookups.clear()
             } else {
+                if (calls.none { it.state == Call.STATE_RINGING }) {
+                    isRingerSilenced = false
+                }
                 applyProximityLocked()
             }
             snapshotLocked()
@@ -218,12 +260,12 @@ object CallSession {
     }
 
     fun onAudioStateChanged(state: CallAudioState?) {
-        val cb = synchronized(this) {
+        val snapshot = synchronized(this) {
             audioState = state
             applyProximityLocked()
-            listener
+            snapshotLocked()
         }
-        cb?.invoke()
+        dispatchSnapshot(snapshot)
     }
 
     // -- Actions, all routed through Telecom; failures are silent no-ops
@@ -253,7 +295,7 @@ object CallSession {
     /** Silences the incoming ringer & stops caller-name speech without rejecting the call. */
     fun silenceRinger(context: Context): Boolean {
         CallerAnnouncer.stop()
-        return runCatching {
+        val silenced = runCatching {
             val tm = context.getSystemService(android.telecom.TelecomManager::class.java)
             if (tm != null) {
                 tm.silenceRinger()
@@ -262,6 +304,41 @@ object CallSession {
                 false
             }
         }.getOrDefault(false)
+        if (silenced) {
+            val snapshot = synchronized(this) {
+                bind(context)
+                isRingerSilenced = true
+                snapshotLocked()
+            }
+            dispatchSnapshot(snapshot)
+        }
+        return silenced
+    }
+
+    fun toggleMute() {
+        val nextMuted = audioState?.isMuted != true
+        setMuted(nextMuted)
+    }
+
+    fun toggleSpeaker() {
+        val currentRoute = audioState?.route
+        val nextRoute = if (currentRoute == CallAudioState.ROUTE_SPEAKER) {
+            CallAudioState.ROUTE_WIRED_OR_EARPIECE
+        } else {
+            CallAudioState.ROUTE_SPEAKER
+        }
+        setAudioRoute(nextRoute)
+    }
+
+    /** Re-posts/promotes the active call notification (e.g. when leaving the UI or task). */
+    fun ensureNotification(context: Context) {
+        val snapshot = synchronized(this) {
+            bind(context)
+            val current = pickCurrentLocked()
+            if (current != null) scheduleContactLookupLocked(current)
+            snapshotLocked()
+        }
+        dispatchSnapshot(snapshot)
     }
 
     fun toggleHold(call: Call? = currentCall) {
@@ -488,19 +565,71 @@ object CallSession {
         proximity?.applyForActiveCall(disableProximityScreenOff = !engage)
     }
 
+    private fun scheduleContactLookupLocked(call: Call) {
+        val ctx = appContext ?: return
+        val number = call.details?.handle?.schemeSpecificPart?.takeIf { it.isNotBlank() } ?: return
+        if (contactNameCache.containsKey(number) || pendingLookups.contains(number)) return
+        val locked = ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        if (locked) return
+        pendingLookups.add(number)
+        lookupExecutor.execute {
+            val found = runCatching { ContactLookup.lookup(ctx, number).displayName }.getOrNull()
+            val snapshot = synchronized(this) {
+                pendingLookups.remove(number)
+                val stillLocked = ctx.getSystemService(KeyguardManager::class.java)
+                    ?.isKeyguardLocked == true
+                if (!stillLocked && !found.isNullOrBlank()) {
+                    contactNameCache[number] = found
+                    snapshotLocked()
+                } else {
+                    null
+                }
+            }
+            if (snapshot != null) {
+                dispatchSnapshot(snapshot)
+            }
+        }
+    }
+
     private data class NotifySnapshot(
         val context: Context?,
         val currentCall: Call?,
+        val audioState: CallAudioState?,
+        val contactName: String?,
+        val ringerSilenced: Boolean,
+        val foregroundHost: DialerInCallService?,
         val listener: (() -> Unit)?
     )
 
-    private fun snapshotLocked(): NotifySnapshot =
-        NotifySnapshot(appContext, pickCurrentLocked(), listener)
+    private fun snapshotLocked(): NotifySnapshot {
+        val current = pickCurrentLocked()
+        val number = current?.details?.handle?.schemeSpecificPart
+        val locked = appContext?.getSystemService(KeyguardManager::class.java)
+            ?.isKeyguardLocked == true
+        val contactName = if (!locked && !number.isNullOrBlank()) contactNameCache[number] else null
+        return NotifySnapshot(
+            context = appContext,
+            currentCall = current,
+            audioState = audioState,
+            contactName = contactName,
+            ringerSilenced = isRingerSilenced,
+            foregroundHost = service as? DialerInCallService,
+            listener = listener
+        )
+    }
 
     private fun dispatchSnapshot(snapshot: NotifySnapshot) {
         snapshot.context?.let { ctx ->
-            CallNotification.update(ctx, snapshot.currentCall)
+            CallNotification.update(
+                context = ctx,
+                call = snapshot.currentCall,
+                audioState = snapshot.audioState,
+                contactName = snapshot.contactName,
+                ringerSilenced = snapshot.ringerSilenced,
+                foregroundHost = snapshot.foregroundHost
+            )
         }
         snapshot.listener?.invoke()
+        extraListeners.forEach { it.invoke() }
     }
 }

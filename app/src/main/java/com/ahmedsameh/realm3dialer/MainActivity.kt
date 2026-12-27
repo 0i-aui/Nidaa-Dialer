@@ -65,6 +65,9 @@ class MainActivity : Activity() {
     private lateinit var titleText: TextView
     private lateinit var subtitleText: TextView
     private lateinit var headerDivider: View
+    private lateinit var activeCallBar: LinearLayout
+    private lateinit var activeCallBarTitle: TextView
+    private lateinit var activeCallBarSub: TextView
     private lateinit var snackbarView: TextView
 
     // Dialpad
@@ -186,6 +189,20 @@ class MainActivity : Activity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var dialpadLookupRunnable: Runnable? = null
     private var snackbarHideRunnable: Runnable? = null
+    private val activeCallListener: () -> Unit = {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) refreshActiveCallBar()
+        }
+    }
+    private val activeCallTicker = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            refreshActiveCallBar()
+            if (CallSession.currentCall != null) {
+                uiHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
     private val playbackTicker = object : Runnable {
         override fun run() {
             val mp = mediaPlayer
@@ -272,9 +289,19 @@ class MainActivity : Activity() {
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
         if (activeTab == TAB_MORE) refreshRecordings()
+        CallSession.addListener(activeCallListener)
+        refreshActiveCallBar()
+    }
+
+    override fun onPause() {
+        CallSession.removeListener(activeCallListener)
+        uiHandler.removeCallbacks(activeCallTicker)
+        super.onPause()
     }
 
     override fun onDestroy() {
+        CallSession.removeListener(activeCallListener)
+        uiHandler.removeCallbacks(activeCallTicker)
         stopPlayback()
         dialpadLookupRunnable?.let { uiHandler.removeCallbacks(it) }
         snackbarHideRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -349,6 +376,20 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
         )
 
+        activeCallBar = buildActiveCallBar()
+        root.addView(
+            activeCallBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(18)
+                marginEnd = dp(18)
+                topMargin = dp(8)
+                bottomMargin = dp(4)
+            }
+        )
+
         val content = FrameLayout(this)
         root.addView(
             content,
@@ -406,6 +447,120 @@ class MainActivity : Activity() {
 
         showTab(TAB_DIALPAD)
         return outer
+    }
+
+    private fun buildActiveCallBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.rippleRect(
+                this@MainActivity,
+                color(R.color.call_green_container),
+                18f,
+                0x330EA977,
+                color(R.color.call_green),
+                1f
+            )
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+            minimumHeight = dp(56)
+            visibility = View.GONE
+            contentDescription = "العودة إلى شاشة المكالمة الجارية"
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                startActivity(
+                    Intent(this@MainActivity, InCallActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                )
+            }
+        }
+        val icon = ImageView(this).apply {
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_phone, color(R.color.call_green), 20)
+            )
+        }
+        bar.addView(
+            icon,
+            LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
+        )
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        activeCallBarTitle = TextView(this).apply {
+            textSize = 14f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.on_surface))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        activeCallBarSub = TextView(this).apply {
+            textSize = 12f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.call_green_dark))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(activeCallBarTitle)
+        textCol.addView(activeCallBarSub)
+        bar.addView(
+            textCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val endBtn = ImageButton(this).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_call_end, color(R.color.on_call_action), 20)
+            )
+            background = UiKit.rippleOval(this@MainActivity, color(R.color.call_red), 0x44FFFFFF)
+            contentDescription = "إنهاء المكالمة"
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.rejectOrEnd()
+            }
+        }
+        bar.addView(endBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        return bar
+    }
+
+    private fun refreshActiveCallBar() {
+        if (!::activeCallBar.isInitialized) return
+        val call = CallSession.currentCall
+        uiHandler.removeCallbacks(activeCallTicker)
+        if (call == null || call.state == android.telecom.Call.STATE_DISCONNECTED) {
+            activeCallBar.visibility = View.GONE
+            return
+        }
+        val details = call.details
+        val number = details?.handle?.schemeSpecificPart
+        val title = CallSession.resolvedContactName(number)
+            ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+            ?: number?.takeIf { it.isNotBlank() }
+            ?: "مكالمة جارية"
+        val connectTime = details?.connectTimeMillis ?: 0L
+        val stateText = when (call.state) {
+            android.telecom.Call.STATE_RINGING -> "مكالمة واردة • اضغط للرد"
+            android.telecom.Call.STATE_DIALING,
+            android.telecom.Call.STATE_CONNECTING -> "جارٍ الاتصال… • اضغط للعودة"
+            android.telecom.Call.STATE_HOLDING -> "في الانتظار • اضغط للعودة"
+            else -> if (connectTime > 0L) {
+                val elapsed = CallDuration.elapsedMillis(
+                    connectTime,
+                    System.currentTimeMillis(),
+                    android.os.SystemClock.elapsedRealtime()
+                )
+                "مكالمة جارية • ${CallDuration.format(elapsed)} • اضغط للعودة"
+            } else {
+                "مكالمة جارية • اضغط للعودة"
+            }
+        }
+        activeCallBarTitle.text = title
+        activeCallBarSub.text = stateText
+        activeCallBar.visibility = View.VISIBLE
+        uiHandler.postDelayed(activeCallTicker, 1000L)
     }
 
     private fun showFeedback(message: String) {
