@@ -16,7 +16,7 @@ class ProximityPolicyTest {
                 disableProximityScreenOff = false
             )
         )
-        assertTrue(
+        assertFalse(
             ProximityPolicy.shouldEngage(
                 hasActiveOrDialingCall = true,
                 audioRoute = null,

@@ -102,6 +102,22 @@
                 android:value="true" />
         </service>
 
+        <!-- Optional Cube-style compatibility helper. It is user-enabled
+             from Android Accessibility settings and does not retrieve window
+             content; the recorder still uses the visible in-call indicator. -->
+        <service
+            android:name=".RecorderAccessibilityService"
+            android:exported="true"
+            android:label="@string/recorder_helper_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/recorder_accessibility_service" />
+        </service>
+
         <!-- Notification actions only; not exported, so nothing outside
              this app can answer/reject/end a call through it. -->
         <receiver

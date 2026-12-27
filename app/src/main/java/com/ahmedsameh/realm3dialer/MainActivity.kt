@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var diagnosticsText: TextView
     private lateinit var proximitySwitch: Switch
     private lateinit var autoRecordSwitch: Switch
+    private lateinit var recorderHelperButton: Button
     private lateinit var recordingFolderButton: Button
     private lateinit var recordingsHeader: TextView
     private lateinit var recordingsContainer: LinearLayout
@@ -168,6 +169,9 @@ class MainActivity : Activity() {
         if (::autoRecordSwitch.isInitialized) {
             autoRecordSwitch.isChecked =
                 prefs.autoRecordCalls && CallRecorder.hasPermission(this)
+        }
+        if (::recorderHelperButton.isInitialized) {
+            refreshRecorderHelperButton()
         }
         if (::recordingFolderButton.isInitialized) {
             recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
@@ -415,14 +419,15 @@ class MainActivity : Activity() {
         column.addView(setupCard)
 
         numberInput = EditText(this).apply {
-            hint = "رقم الهاتف"
+            hint = "اكتب رقم الهاتف"
             textSize = 30f
             gravity = Gravity.CENTER
             inputType = android.text.InputType.TYPE_CLASS_PHONE
             showSoftInputOnFocus = false
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             textDirection = View.TEXT_DIRECTION_LTR
-            background = null
+            background = rounded(color(R.color.surface_variant), 24)
+            setPadding(dp(16), dp(4), dp(16), dp(4))
             contentDescription = "رقم الهاتف"
             setTextColor(color(R.color.on_surface))
             setHintTextColor(color(R.color.on_surface_variant))
@@ -576,7 +581,7 @@ class MainActivity : Activity() {
         }
         callRow.addView(
             callButton,
-            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
+            LinearLayout.LayoutParams(0, dp(68), 1.45f).apply {
                 marginStart = dp(12)
             }
         )
@@ -588,7 +593,12 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(12) }
         )
 
-        messageStatus = bodyText("")
+        messageStatus = bodyText("").apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.on_surface_variant))
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+        }
         column.addView(messageStatus)
 
         return scroll
@@ -716,15 +726,19 @@ class MainActivity : Activity() {
         recorderCard.addView(autoRecordSwitch.apply {
             setPadding(0, dp(8), 0, dp(4))
         })
-        recorderCard.addView(bodyText(
-            "التسجيل يظهر بمؤشر واضح أثناء المكالمة ويُحفظ محليًا على الجهاز فقط. " +
-                "على Android 10 بدون صلاحيات النظام قد يلتقط التسجيل صوت الميكروفون أو " +
-                "الطرفين عند تفعيل مكبر الصوت."
-        ).apply {
-            textSize = 13f
-            setTextColor(color(R.color.on_surface_variant))
-            setPadding(0, dp(4), 0, 0)
-        })
+        recorderHelperButton = actionButton("") {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this,
+                    "افتح إعدادات إمكانية الوصول وفعّل مساعد تسجيل المكالمات.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        recorderCard.addView(recorderHelperButton)
+        refreshRecorderHelperButton()
         recordingFolderButton = actionButton("مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}") {
             startActivityForResult(
                 Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -769,6 +783,18 @@ class MainActivity : Activity() {
         return scroll
     }
 
+    private fun refreshRecorderHelperButton() {
+        val enabled = RecorderAccessibilityService.isEnabled(this)
+        recorderHelperButton.text = if (enabled) {
+            "مساعد التسجيل: مفعّل — فتح إعداداته"
+        } else {
+            "مساعد التسجيل: غير مفعّل — تفعيل من Accessibility"
+        }
+        recorderHelperButton.setTextColor(
+            color(if (enabled) R.color.accent else R.color.on_surface)
+        )
+    }
+
     private fun refreshRecordings() {
         if (!::recordingsContainer.isInitialized) return
         recordingsContainer.removeAllViews()
@@ -776,10 +802,10 @@ class MainActivity : Activity() {
         activePlayButton = null
         val items = CallRecorder.listRecordings(this)
         if (::recordingsHeader.isInitialized) {
-            recordingsHeader.text = if (items.isEmpty()) {
-                "التسجيلات المحفوظة"
-            } else {
-                "التسجيلات المحفوظة (${items.size})"
+            recordingsHeader.text = when {
+                items.isEmpty() -> "التسجيلات المحفوظة"
+                items.size <= 30 -> "التسجيلات المحفوظة (${items.size})"
+                else -> "التسجيلات المحفوظة (عرض 30 من ${items.size})"
             }
         }
         if (items.isEmpty()) {

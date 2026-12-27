@@ -36,6 +36,8 @@ object CallSession {
     var listener: (() -> Unit)? = null
 
     private var prefs: DialPrefs? = null
+    /** The single Call instance currently associated with the recorder. */
+    private var recordingCall: Call? = null
 
     // Runtime evidence for diagnostics (Instinct, seq 484): what the
     // service and notification actually did, with no name or number.
@@ -103,16 +105,29 @@ object CallSession {
                     if (state == Call.STATE_DISCONNECTED) {
                         proximity?.release(waitForNoProximity = true)
                     }
+                    // Do not keep recording a held call when another call
+                    // becomes active. A recorder is intentionally tied to
+                    // one Telecom Call, not to the process as a whole.
+                    if (CallRecorder.isRecording &&
+                        recordingCall?.state != Call.STATE_ACTIVE
+                    ) {
+                        CallRecorder.stop()
+                        recordingCall = null
+                    }
                     if (state == Call.STATE_ACTIVE &&
                         prefs?.autoRecordCalls == true &&
-                        !CallRecorder.isRecording
+                        !CallRecorder.isRecording &&
+                        recordingCall == null
                     ) {
                         appContext?.let { ctx ->
-                            CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)
+                            if (CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)) {
+                                recordingCall = c
+                            }
                         }
                     }
                     if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
                         if (CallRecorder.isRecording) CallRecorder.stop()
+                        recordingCall = null
                     }
                     applyProximityLocked()
                     notifyChangedLocked()
@@ -134,9 +149,14 @@ object CallSession {
     fun onCallRemoved(call: Call) {
         callbacks.remove(call)?.let { call.unregisterCallback(it) }
         calls.remove(call)
+        if (recordingCall === call) {
+            if (CallRecorder.isRecording) CallRecorder.stop()
+            recordingCall = null
+        }
         if (calls.isEmpty()) {
             proximity?.release(waitForNoProximity = true)
             if (CallRecorder.isRecording) CallRecorder.stop()
+            recordingCall = null
             CallRecorder.clearError()
             audioState = null
         } else {
@@ -204,11 +224,14 @@ object CallSession {
         bind(context)
         if (CallRecorder.isRecording) {
             CallRecorder.stop()
+            recordingCall = null
             notifyChangedLocked()
             return false
         }
-        val number = pickCurrentLocked()?.details?.handle?.schemeSpecificPart
+        val call = pickCurrentLocked()
+        val number = call?.details?.handle?.schemeSpecificPart
         val started = CallRecorder.start(context, number)
+        if (started) recordingCall = call
         notifyChangedLocked()
         return started
     }

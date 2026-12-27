@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -40,6 +41,8 @@ object CallRecorder {
     private var activeFile: File? = null
     private var activeUri: Uri? = null
     private var activeDescriptor: ParcelFileDescriptor? = null
+    private var audioManager: AudioManager? = null
+    private var previousAudioMode: Int? = null
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -67,29 +70,39 @@ object CallRecorder {
 
         val name = buildFileName(number, System.currentTimeMillis())
         val customUri = selectedFolderUri(context)
-        var outputFile: File? = null
-        var outputUri: Uri? = null
-        var descriptor: ParcelFileDescriptor? = null
+        val manager = context.getSystemService(AudioManager::class.java)
         try {
-            if (customUri != null) {
-                val tree = DocumentFile.fromTreeUri(context, customUri)
-                    ?: throw IllegalStateException("المجلد المحدد غير متاح")
-                val document = tree.createFile("audio/mp4", name)
-                    ?: throw IllegalStateException("تعذر إنشاء ملف التسجيل")
-                outputUri = document.uri
-                descriptor = context.contentResolver.openFileDescriptor(outputUri, "w")
-                    ?: throw IllegalStateException("تعذر فتح ملف التسجيل")
-            } else {
-                outputFile = File(recordingsDir(context), name)
-            }
-
+            // Cube-style software path: let the call audio stay in
+            // communication mode while the recorder uses a software source.
+            // VOICE_CALL is intentionally excluded because it is silent on
+            // many Android 10 vendor builds and is not a reliable fallback.
+            audioManager = manager
+            previousAudioMode = manager?.mode
+            runCatching { manager?.mode = AudioManager.MODE_IN_COMMUNICATION }
             val sources = listOf(
-                MediaRecorder.AudioSource.VOICE_CALL to "خط المكالمة",
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "ميكروفون المكالمة",
-                MediaRecorder.AudioSource.VOICE_RECOGNITION to "ميكروفون واضح",
+                MediaRecorder.AudioSource.VOICE_RECOGNITION to "Voice recognition (software)",
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION to "Voice communication (software)",
                 MediaRecorder.AudioSource.MIC to "الميكروفون"
             )
             for ((source, label) in sources) {
+                // A failed MediaRecorder attempt can leave a partial container.
+                // Never reuse a SAF descriptor or DocumentFile for the next
+                // candidate source.
+                var outputFile: File? = null
+                var outputUri: Uri? = null
+                var descriptor: ParcelFileDescriptor? = null
+                try {
+                    if (customUri != null) {
+                        val tree = DocumentFile.fromTreeUri(context, customUri)
+                            ?: throw IllegalStateException("المجلد المحدد غير متاح")
+                        val document = tree.createFile("audio/mp4", name)
+                            ?: throw IllegalStateException("تعذر إنشاء ملف التسجيل")
+                        outputUri = document.uri
+                        descriptor = context.contentResolver.openFileDescriptor(outputUri, "w")
+                            ?: throw IllegalStateException("تعذر فتح ملف التسجيل")
+                    } else {
+                        outputFile = File(recordingsDir(context), name)
+                    }
                 val candidate = createRecorder(source, outputFile, descriptor)
                 if (candidate != null) {
                     recorder = candidate
@@ -102,14 +115,19 @@ object CallRecorder {
                     CallSession.logDiagnostic("recorder started source=$source")
                     return true
                 }
-                outputFile?.takeIf { it.exists() }?.delete()
+                    descriptor?.close()
+                    outputFile?.takeIf { it.exists() }?.delete()
+                    outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                } catch (_: Exception) {
+                    descriptor?.close()
+                    outputFile?.takeIf { it.exists() }?.delete()
+                    outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                }
             }
             throw IllegalStateException("تعذّر بدء التسجيل على هذا الجهاز")
         } catch (e: Exception) {
-            outputFile?.takeIf { it.exists() }?.delete()
-            outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+            restoreAudioMode()
             lastError = e.message ?: "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
-            descriptor?.close()
             return false
         }
     }
@@ -141,6 +159,7 @@ object CallRecorder {
         val mr = recorder
         val file = activeFile
         val descriptor = activeDescriptor
+        val uri = activeUri
         recorder = null
         activeFile = null
         activeUri = null
@@ -149,8 +168,10 @@ object CallRecorder {
         isRecording = false
         startElapsedMillis = 0L
         activeSourceLabel = null
+        var stopFailed = false
         if (mr != null) {
             try { mr.stop() } catch (_: RuntimeException) {
+                stopFailed = true
                 if (file != null && file.exists() && file.length() < 1024L) file.delete()
             } finally {
                 runCatching { mr.reset() }
@@ -158,8 +179,23 @@ object CallRecorder {
             }
         }
         descriptor?.close()
+        restoreAudioMode()
+        if (stopFailed && uri != null) {
+            lastError = "تعذّر إنهاء ملف التسجيل؛ قد يكون الملف غير صالح."
+        }
         if (wasRecording) CallSession.logDiagnostic("recorder stopped")
         return if (file != null && file.exists() && file.length() > 0L) file else null
+    }
+
+    @Synchronized
+    private fun restoreAudioMode() {
+        val manager = audioManager
+        val mode = previousAudioMode
+        if (manager != null && mode != null) {
+            runCatching { manager.mode = mode }
+        }
+        audioManager = null
+        previousAudioMode = null
     }
 
     fun elapsedMillis(): Long = if (isRecording && startElapsedMillis > 0L) {

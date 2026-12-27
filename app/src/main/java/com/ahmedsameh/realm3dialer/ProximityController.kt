@@ -18,10 +18,13 @@ object ProximityPolicy {
         if (!hasActiveOrDialingCall) return false
         // On speaker, Bluetooth, or wired headset, keep the screen usable
         // instead of blanking it when a hand passes near the sensor.
+        // A null route is not proof that the earpiece is active: Telecom can
+        // deliver the call before the first audio-state callback.
         return when (audioRoute) {
             CallAudioState.ROUTE_SPEAKER,
             CallAudioState.ROUTE_BLUETOOTH,
-            CallAudioState.ROUTE_WIRED_HEADSET -> false
+            CallAudioState.ROUTE_WIRED_HEADSET,
+            null -> false
             else -> true
         }
     }
@@ -89,4 +92,3 @@ class ProximityController(context: Context) {
         const val MAX_CALL_MILLIS = 3L * 60L * 60L * 1000L
     }
 }
-

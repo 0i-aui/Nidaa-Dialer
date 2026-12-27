@@ -154,12 +154,12 @@ class InCallActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(color(R.color.surface))
-            setPadding(dp(24), dp(40), dp(24), dp(28))
+            setPadding(dp(18), dp(24), dp(18), dp(18))
         }
 
         root.addView(
             View(this),
-            LinearLayout.LayoutParams(1, 0, 0.6f)
+            LinearLayout.LayoutParams(1, 0, 0.25f)
         )
         avatarBox = android.widget.FrameLayout(this)
         avatarInitial = TextView(this).apply {
@@ -182,21 +182,21 @@ class InCallActivity : Activity() {
         }
         avatarBox.addView(
             avatarInitial,
-            android.widget.FrameLayout.LayoutParams(dp(112), dp(112))
+            android.widget.FrameLayout.LayoutParams(dp(96), dp(96))
         )
         avatarBox.addView(
             avatarImage,
-            android.widget.FrameLayout.LayoutParams(dp(112), dp(112))
+            android.widget.FrameLayout.LayoutParams(dp(96), dp(96))
         )
         root.addView(
             avatarBox,
-            LinearLayout.LayoutParams(dp(112), dp(112)).apply {
+            LinearLayout.LayoutParams(dp(96), dp(96)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         )
 
         callerText = TextView(this).apply {
-            textSize = 30f
+            textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_surface))
@@ -331,7 +331,7 @@ class InCallActivity : Activity() {
             buttons.forEach { button ->
                 row.addView(
                     button,
-                    LinearLayout.LayoutParams(0, dp(58), 1f).apply {
+                    LinearLayout.LayoutParams(0, dp(54), 1f).apply {
                         marginStart = dp(4)
                         marginEnd = dp(4)
                     }
@@ -387,7 +387,7 @@ class InCallActivity : Activity() {
         }
         actionRow.addView(
             answerButton,
-            LinearLayout.LayoutParams(0, dp(72), 1f).apply {
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
                 marginEnd = dp(8)
             }
         )
@@ -407,7 +407,7 @@ class InCallActivity : Activity() {
         }
         actionRow.addView(
             endButton,
-            LinearLayout.LayoutParams(0, dp(72), 1f).apply {
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
                 marginStart = dp(8)
             }
         )
