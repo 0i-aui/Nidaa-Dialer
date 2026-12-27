@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">متصل</string>
     <string name="incall_service_label">خدمة مكالمات متصل</string>
-    <string name="recorder_helper_label">مساعد تسجيل المكالمات في متصل</string>
-    <string name="recorder_helper_description">مساعد توافق لمسار تسجيل المكالمات البرمجي. لا يقرأ محتوى الشاشة أو جهات الاتصال.</string>
+    <string name="recorder_helper_label">مساعد توافق التسجيل (اختياري)</string>
+    <string name="recorder_helper_description">مكوّن توافق اختياري لا يقرأ الشاشة أو جهات الاتصال ولا يضمن تسجيل طرفَي المكالمة. التسجيل يبدأ فقط من زر ظاهر داخل المكالمة وبعد موافقة الأطراف.</string>
 </resources>

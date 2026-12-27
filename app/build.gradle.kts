@@ -1,5 +1,6 @@
 import java.util.Base64
 import java.util.Properties
+import java.security.KeyStore
 
 plugins {
     id("com.android.application")
@@ -19,8 +20,8 @@ android {
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 14
-        versionName = "0.8.0"
+        versionCode = 15
+        versionName = "0.9.0"
     }
 
     // Dedicated signing key, rotated once after the first key and its
@@ -93,6 +94,50 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    // Run this task in CI before assembleRelease so a bad GitHub Secret is
+    // reported as store-password, alias, or key-password failure instead of
+    // the opaque Android signing error emitted much later by the APK task.
+    tasks.register("verifyReleaseSigning") {
+        doLast {
+            val secrets = signingSecrets
+                ?: throw GradleException(
+                    "Release signing is not configured: set DIALER_STORE_PASSWORD, " +
+                        "DIALER_KEY_ALIAS, and DIALER_KEY_PASSWORD"
+                )
+            val encoded = rootProject.file("signing/dialer.keystore.b64")
+            if (!encoded.isFile) {
+                throw GradleException("Signing keystore file is missing: ${encoded.path}")
+            }
+            val keystoreBytes = try {
+                Base64.getMimeDecoder().decode(encoded.readText())
+            } catch (e: IllegalArgumentException) {
+                throw GradleException("Signing keystore is not valid base64", e)
+            }
+            val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+            try {
+                keyStore.load(keystoreBytes.inputStream(), secrets.first.toCharArray())
+            } catch (e: Exception) {
+                throw GradleException("Invalid DIALER_STORE_PASSWORD or unreadable keystore", e)
+            }
+            if (!keyStore.containsAlias(secrets.second)) {
+                throw GradleException(
+                    "Invalid DIALER_KEY_ALIAS: '${secrets.second}' was not found in the keystore"
+                )
+            }
+            try {
+                val key = keyStore.getKey(secrets.second, secrets.third.toCharArray())
+                if (key == null) throw GradleException("DIALER_KEY_PASSWORD returned no private key")
+            } catch (e: GradleException) {
+                throw e
+            } catch (e: Exception) {
+                throw GradleException(
+                    "Invalid DIALER_KEY_PASSWORD for alias '${secrets.second}'", e
+                )
+            }
+            logger.lifecycle("Release signing preflight passed for alias '${secrets.second}'")
         }
     }
     // This is a sideloaded Android 10 / Realme UI 1 build, not a Play Store

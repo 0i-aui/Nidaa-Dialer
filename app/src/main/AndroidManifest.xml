@@ -102,9 +102,8 @@
                 android:value="true" />
         </service>
 
-        <!-- Optional Cube-style compatibility helper. It is user-enabled
-             from Android Accessibility settings and does not retrieve window
-             content; the recorder still uses the visible in-call indicator. -->
+        <!-- Optional compatibility component. It never reads window content
+             and does not make two-way call recording available by itself. -->
         <service
             android:name=".RecorderAccessibilityService"
             android:exported="true"

@@ -13,7 +13,9 @@ revision exposed the replacement passwords in Git history; rotate all
 three GitHub Secrets before creating another release. Gradle reads them
 from the environment in CI, or from the git-ignored `local.properties`
 (`dialer.storePassword`, `dialer.keyAlias`, `dialer.keyPassword`) for
-local builds. Rotating meant one uninstall/reinstall on Ahmed's
+local builds. The release workflow runs `verifyReleaseSigning` first and
+reports whether the store password, alias, or key password is wrong before
+Gradle starts packaging. Rotating meant one uninstall/reinstall on Ahmed's
 phone; updates after that install over the previous build again.
 
 Anyone who can read this repository gets the keystore file, so the
