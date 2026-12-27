@@ -1,11 +1,9 @@
 package com.ahmedsameh.realm3dialer
 
+import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
@@ -13,15 +11,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 
 /**
- * Shared motion and touch feedback (Ahmed, seq 487: the app felt
- * sterile and dead, with no animations at all). Framework Views only,
- * short and purposeful: press feedback on everything tappable, panel
- * transitions between tabs, a pop when a digit lands, and a gentle
- * avatar pulse while a call is ringing or dialing.
- *
- * Every animation checks the system animator duration scale first, so
- * a user who turned animations off in developer/accessibility settings
- * gets a still UI instead of motion they asked to remove.
+ * Shared motion and touch feedback (respects system animator duration scale).
  */
 object UiMotion {
 
@@ -37,62 +27,21 @@ object UiMotion {
         true
     }
 
-    /** Rounded fill with a real ripple, so taps are visible. */
-    fun rippleBackground(
-        context: Context,
-        fill: Int,
-        radiusDp: Int,
-        ripple: Int
-    ): RippleDrawable {
-        val density = context.resources.displayMetrics.density
-        fun rounded(color: Int): GradientDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusDp * density
-            setColor(color)
-        }
-        return RippleDrawable(
-            ColorStateList.valueOf(ripple),
-            rounded(fill),
-            rounded(0xFFFFFFFF.toInt())
-        )
-    }
-
-    /** Two-stop diagonal gradient for avatars and the call button. */
-    fun gradientBackground(
-        context: Context,
-        start: Int,
-        end: Int,
-        radiusDp: Int
-    ): GradientDrawable {
-        val density = context.resources.displayMetrics.density
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(start, end)
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusDp * density
-        }
-    }
-
-    /**
-     * Scale-down while pressed, spring back on release. The touch is
-     * never consumed, so click and long-click handlers still fire and
-     * the ripple still runs.
-     */
+    /** Scale-down while pressed, spring back on release without consuming the touch. */
     fun pressFeedback(view: View) {
         view.setOnTouchListener { v, event ->
             if (animationsEnabled(v.context)) {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> v.animate()
                         .scaleX(0.95f).scaleY(0.95f)
-                        .setDuration(90L)
+                        .setDuration(85L)
                         .setInterpolator(DecelerateInterpolator())
                         .start()
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
                         v.animate()
                             .scaleX(1f).scaleY(1f)
-                            .setDuration(160L)
-                            .setInterpolator(OvershootInterpolator(2f))
+                            .setDuration(170L)
+                            .setInterpolator(OvershootInterpolator(2.1f))
                             .start()
                 }
             }
@@ -110,11 +59,11 @@ object UiMotion {
         panel.animate().cancel()
         val density = panel.resources.displayMetrics.density
         panel.alpha = 0f
-        panel.translationX = (if (fromStart) 22f else -22f) * density
+        panel.translationX = (if (fromStart) 20f else -20f) * density
         panel.animate()
             .alpha(1f)
             .translationX(0f)
-            .setDuration(220L)
+            .setDuration(210L)
             .setInterpolator(DecelerateInterpolator(1.6f))
             .start()
     }
@@ -127,8 +76,8 @@ object UiMotion {
         view.scaleY = 1.05f
         view.animate()
             .scaleX(1f).scaleY(1f)
-            .setDuration(180L)
-            .setInterpolator(OvershootInterpolator(2.5f))
+            .setDuration(165L)
+            .setInterpolator(OvershootInterpolator(2.4f))
             .start()
     }
 
@@ -138,43 +87,51 @@ object UiMotion {
             change()
             return
         }
+        view.animate().cancel()
         view.animate()
             .alpha(0.25f)
-            .setDuration(110L)
+            .setDuration(100L)
             .withEndAction {
                 change()
-                view.animate().alpha(1f).setDuration(160L).start()
+                view.animate().alpha(1f).setDuration(150L).start()
             }
             .start()
     }
 
-    /**
-     * Gentle breathing pulse for the in-call avatar while the call is
-     * ringing/dialing. Idempotent: calling it again while pulsing is
-     * a no-op, and [stopPulse] always restores scale 1.
-     */
-    fun startPulse(view: View) {
+    /** Gentle breathing scale + alpha pulse for ringing halo / recording indicator. */
+    fun startPulse(view: View, maxScale: Float = 1.12f, minAlpha: Float = 0.28f, maxAlpha: Float = 0.72f) {
         if (!animationsEnabled(view.context)) return
-        if (view.getTag(PULSE_TAG) is ObjectAnimator) return
-        val animator = ObjectAnimator.ofFloat(view, View.SCALE_X, 1f, 1.07f)
-            .apply {
-                duration = 850L
-                repeatMode = ValueAnimator.REVERSE
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    val scale = it.animatedValue as Float
-                    view.scaleY = scale
-                }
-            }
-        view.setTag(PULSE_TAG, animator)
-        animator.start()
+        if (view.getTag(PULSE_TAG) is AnimatorSet) return
+        val sx = ObjectAnimator.ofFloat(view, View.SCALE_X, 0.96f, maxScale).apply {
+            duration = 950L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator()
+        }
+        val sy = ObjectAnimator.ofFloat(view, View.SCALE_Y, 0.96f, maxScale).apply {
+            duration = 950L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator()
+        }
+        val al = ObjectAnimator.ofFloat(view, View.ALPHA, maxAlpha, minAlpha).apply {
+            duration = 950L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator()
+        }
+        val set = AnimatorSet().apply {
+            playTogether(sx, sy, al)
+        }
+        view.setTag(PULSE_TAG, set)
+        set.start()
     }
 
-    fun stopPulse(view: View) {
-        (view.getTag(PULSE_TAG) as? ObjectAnimator)?.cancel()
+    fun stopPulse(view: View, restoreAlpha: Float = 1f) {
+        (view.getTag(PULSE_TAG) as? AnimatorSet)?.cancel()
         view.setTag(PULSE_TAG, null)
         view.scaleX = 1f
         view.scaleY = 1f
+        view.alpha = restoreAlpha
     }
 }

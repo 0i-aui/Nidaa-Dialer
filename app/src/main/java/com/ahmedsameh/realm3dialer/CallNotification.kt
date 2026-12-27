@@ -108,7 +108,7 @@ object CallNotification {
         val keyguardLocked = context.getSystemService(KeyguardManager::class.java)
             ?.isKeyguardLocked == true
         val displayName = if (keyguardLocked) {
-            "متصل"
+            "نداء"
         } else {
             details?.callerDisplayName?.takeIf { it.isNotBlank() }
                 ?: number
@@ -139,16 +139,26 @@ object CallNotification {
             call.state == Call.STATE_HOLDING -> "المكالمة في الانتظار"
             else -> "مكالمة جارية"
         }
-        val recSuffix = if (CallRecorder.isRecording) " • جاري التسجيل" else ""
+        val recSuffix = when {
+            CallRecorder.isRecording && CallRecorder.isPaused -> " • التسجيل متوقف مؤقتًا"
+            CallRecorder.isRecording -> " • جاري التسجيل"
+            else -> ""
+        }
         val text = (if (simLabel != null) "$stateLine • $simLabel" else stateLine) + recSuffix
 
         // Lock-screen-safe version: no name, no number, ever.
         val publicVersion = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(stateLine)
-            .setContentText("متصل")
+            .setContentText("نداء")
             .setContentIntent(openIntent)
             .build()
+
+        val notifColor = if (CallRecorder.isRecording) {
+            context.getColor(R.color.call_red)
+        } else {
+            context.getColor(R.color.call_green)
+        }
 
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
@@ -160,7 +170,7 @@ object CallNotification {
             .setPublicVersion(publicVersion)
             .setOngoing(true)
             .setColorized(true)
-            .setColor(context.getColor(R.color.call_green))
+            .setColor(notifColor)
             .setOnlyAlertOnce(true)
 
         if (ringing) {

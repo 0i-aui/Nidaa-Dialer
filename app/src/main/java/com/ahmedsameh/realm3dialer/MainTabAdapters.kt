@@ -1,6 +1,7 @@
 package com.ahmedsameh.realm3dialer
 
 import android.content.Context
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.CallLog
 import android.text.TextUtils
@@ -31,16 +32,34 @@ data class ContactRow(
 )
 
 /**
- * Sticky ListView adapter for call history. Uses [update] instead of
- * recreating the adapter so filtering preserves scroll position.
+ * Sticky ListView adapter for call history.
+ * Performance: caches tinted call-type drawables and updates avatar gradients
+ * in place so flinging through hundreds of calls causes zero allocations.
  */
 class RecentAdapter(
     private val context: Context,
     private val onRowTap: (RecentRow, String) -> Unit,
-    private val onQuickCall: (RecentRow, String) -> Unit
+    private val onQuickCall: (RecentRow, String) -> Unit,
+    private val onRowLongTap: ((RecentRow, String) -> Unit)? = null
 ) : BaseAdapter() {
 
     private var rows: List<RecentRow> = emptyList()
+
+    private val incomingIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_call_incoming, context.getColor(R.color.accent), 15)
+    private val outgoingIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_call_outgoing, context.getColor(R.color.call_green), 15)
+    private val missedIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_call_missed, context.getColor(R.color.call_red), 15)
+    private val rejectedIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_call_missed, context.getColor(R.color.warning_amber), 15)
+    private val defaultIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_phone, context.getColor(R.color.on_surface_variant), 15)
+    private val callGreenColor = context.getColor(R.color.call_green)
+    private val callRedColor = context.getColor(R.color.call_red)
+    private val onSurfaceColor = context.getColor(R.color.on_surface)
+    private val arabicBold = UiKit.arabic(context, bold = true)
+    private val numericBold = UiKit.numeric(context, bold = true)
 
     fun update(newRows: List<RecentRow>) {
         rows = newRows
@@ -49,7 +68,10 @@ class RecentAdapter(
 
     override fun getCount(): Int = rows.size
     override fun getItem(position: Int): RecentRow = rows[position]
-    override fun getItemId(position: Int): Long = position.toLong()
+    override fun getItemId(position: Int): Long {
+        val r = rows[position]
+        return (r.number.hashCode().toLong() shl 32) xor r.dateMillis
+    }
 
     private class Holder(
         val cardView: LinearLayout,
@@ -94,7 +116,7 @@ class RecentAdapter(
             val avatarBox = FrameLayout(context)
             val avatarInitial = TextView(context).apply {
                 textSize = 18f
-                typeface = UiKit.arabic(context, bold = true)
+                typeface = arabicBold
                 gravity = Gravity.CENTER
                 setTextColor(context.getColor(R.color.on_call_action))
             }
@@ -147,7 +169,7 @@ class RecentAdapter(
             )
             val simBadge = TextView(context).apply {
                 textSize = 10.5f
-                typeface = UiKit.arabic(context, bold = true)
+                typeface = arabicBold
                 setTextColor(context.getColor(R.color.accent))
                 background = UiKit.rounded(context, context.getColor(R.color.accent_container), 8f)
                 setPadding(
@@ -189,12 +211,12 @@ class RecentAdapter(
                 minimumHeight = btnSize
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setImageDrawable(
-                    UiKit.tintedIcon(context, R.drawable.ic_phone, context.getColor(R.color.call_green), 20)
+                    UiKit.tintedIcon(context, R.drawable.ic_phone, callGreenColor, 20)
                 )
                 background = UiKit.rippleOval(
                     context,
                     context.getColor(R.color.call_green_container),
-                    context.getColor(R.color.call_green)
+                    callGreenColor
                 )
                 UiMotion.pressFeedback(this)
             }
@@ -229,31 +251,24 @@ class RecentAdapter(
             CallLog.Calls.BLOCKED_TYPE -> "محظورة"
             else -> "مكالمة"
         }
-        val (iconRes, iconColor) = when (row.type) {
-            CallLog.Calls.INCOMING_TYPE -> R.drawable.ic_call_incoming to context.getColor(R.color.accent)
-            CallLog.Calls.OUTGOING_TYPE -> R.drawable.ic_call_outgoing to context.getColor(R.color.call_green)
-            CallLog.Calls.MISSED_TYPE -> R.drawable.ic_call_missed to context.getColor(R.color.call_red)
-            CallLog.Calls.REJECTED_TYPE, CallLog.Calls.BLOCKED_TYPE ->
-                R.drawable.ic_call_missed to context.getColor(R.color.warning_amber)
-            else -> R.drawable.ic_phone to context.getColor(R.color.on_surface_variant)
+        val icon = when (row.type) {
+            CallLog.Calls.INCOMING_TYPE -> incomingIcon
+            CallLog.Calls.OUTGOING_TYPE -> outgoingIcon
+            CallLog.Calls.MISSED_TYPE -> missedIcon
+            CallLog.Calls.REJECTED_TYPE, CallLog.Calls.BLOCKED_TYPE -> rejectedIcon
+            else -> defaultIcon
         }
-        holder.typeIcon.setImageDrawable(UiKit.tintedIcon(context, iconRes, iconColor, 15))
+        holder.typeIcon.setImageDrawable(icon)
 
         val display = row.name ?: row.number.ifBlank { "رقم مخفي" }
         holder.title.text = display
-        holder.title.typeface = if (row.name == null) {
-            UiKit.numeric(context, bold = true)
-        } else {
-            UiKit.arabic(context, bold = true)
-        }
+        holder.title.typeface = if (row.name == null) numericBold else arabicBold
         holder.title.textDirection =
             if (row.name == null) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_INHERIT
-        holder.title.setTextColor(
-            context.getColor(if (isMissed) R.color.call_red else R.color.on_surface)
-        )
+        holder.title.setTextColor(if (isMissed) callRedColor else onSurfaceColor)
 
         val seed = row.name ?: row.number
-        holder.avatarInitial.background = UiKit.avatarGradient(context, seed)
+        UiKit.applyAvatarGradient(holder.avatarInitial, seed)
         holder.avatarInitial.text = UiKit.avatarInitial(row.name)
         UiKit.loadPhoto(context, row.photoUri, holder.avatarPhoto, holder.avatarInitial)
 
@@ -288,22 +303,32 @@ class RecentAdapter(
             UiKit.tapHaptic(it)
             onRowTap(row, sanitized)
         }
+        holder.cardView.setOnLongClickListener {
+            val cb = onRowLongTap ?: return@setOnLongClickListener false
+            UiKit.tapHaptic(it)
+            cb(row, sanitized)
+            true
+        }
         holder.cardView.contentDescription = "$display، $typeLabel، $whenText"
         return wrapper
     }
 }
 
 /**
- * Sticky ListView adapter for contacts with async LRU-cached photos
+ * Sticky ListView adapter for contacts with zero-allocation scroll recycling
  * and a 48dp quick-call button on every row.
  */
 class ContactAdapter(
     private val context: Context,
     private val onRowTap: (ContactRow) -> Unit,
-    private val onQuickCall: (ContactRow, String) -> Unit
+    private val onQuickCall: (ContactRow, String) -> Unit,
+    private val onRowLongTap: ((ContactRow) -> Unit)? = null
 ) : BaseAdapter() {
 
     private var rows: List<ContactRow> = emptyList()
+    private val callGreenColor = context.getColor(R.color.call_green)
+    private val arabicBold = UiKit.arabic(context, bold = true)
+    private val numericRegular = UiKit.numeric(context, bold = false)
 
     fun update(newRows: List<ContactRow>) {
         rows = newRows
@@ -312,7 +337,10 @@ class ContactAdapter(
 
     override fun getCount(): Int = rows.size
     override fun getItem(position: Int): ContactRow = rows[position]
-    override fun getItemId(position: Int): Long = position.toLong()
+    override fun getItemId(position: Int): Long {
+        val r = rows[position]
+        return (r.name.hashCode().toLong() shl 32) xor r.number.hashCode().toLong()
+    }
 
     private class Holder(
         val cardView: LinearLayout,
@@ -356,7 +384,7 @@ class ContactAdapter(
             val avSize = UiKit.dp(context, 48)
             val avatar = TextView(context).apply {
                 textSize = 18f
-                typeface = UiKit.arabic(context, bold = true)
+                typeface = arabicBold
                 gravity = Gravity.CENTER
                 setTextColor(context.getColor(R.color.on_call_action))
             }
@@ -376,7 +404,7 @@ class ContactAdapter(
             }
             val name = TextView(context).apply {
                 textSize = 16f
-                typeface = UiKit.arabic(context, bold = true)
+                typeface = arabicBold
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.START
@@ -385,7 +413,7 @@ class ContactAdapter(
             }
             val number = TextView(context).apply {
                 textSize = 13f
-                typeface = UiKit.numeric(context, bold = false)
+                typeface = numericRegular
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.START
@@ -409,12 +437,12 @@ class ContactAdapter(
                 minimumHeight = btnSize
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setImageDrawable(
-                    UiKit.tintedIcon(context, R.drawable.ic_phone, context.getColor(R.color.call_green), 20)
+                    UiKit.tintedIcon(context, R.drawable.ic_phone, callGreenColor, 20)
                 )
                 background = UiKit.rippleOval(
                     context,
                     context.getColor(R.color.call_green_container),
-                    context.getColor(R.color.call_green)
+                    callGreenColor
                 )
                 UiMotion.pressFeedback(this)
             }
@@ -438,7 +466,7 @@ class ContactAdapter(
             wrapper.tag = holder
         }
 
-        holder.avatar.background = UiKit.avatarGradient(context, row.name)
+        UiKit.applyAvatarGradient(holder.avatar, row.name)
         holder.avatar.text = UiKit.avatarInitial(row.name)
         UiKit.loadPhoto(context, row.photoUri, holder.photo, holder.avatar)
         holder.photo.contentDescription = "صورة ${row.name}"
@@ -460,6 +488,12 @@ class ContactAdapter(
         holder.cardView.setOnClickListener {
             UiKit.tapHaptic(it)
             onRowTap(row)
+        }
+        holder.cardView.setOnLongClickListener {
+            val cb = onRowLongTap ?: return@setOnLongClickListener false
+            UiKit.tapHaptic(it)
+            cb(row)
+            true
         }
         holder.cardView.contentDescription = "${row.name}، ${row.number}"
         return wrapper

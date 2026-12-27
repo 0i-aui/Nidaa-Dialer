@@ -38,7 +38,12 @@ class InCallActivity : Activity() {
 
     private lateinit var rootView: LinearLayout
     private lateinit var recordingPill: LinearLayout
+    private lateinit var recordingDot: View
     private lateinit var recordingStatusText: TextView
+    private lateinit var recordingMeterTrack: FrameLayout
+    private lateinit var recordingMeterFill: View
+    private lateinit var recordingSilenceText: TextView
+    private lateinit var speakerAssistChip: LinearLayout
     private lateinit var avatarHalo: View
     private lateinit var avatarBox: FrameLayout
     private lateinit var avatarImage: ImageView
@@ -88,7 +93,9 @@ class InCallActivity : Activity() {
     }
 
     private val sessionListener: () -> Unit = {
-        runOnUiThread { refresh() }
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) refresh()
+        }
     }
 
     private var identityHiddenByScreenOff = false
@@ -132,16 +139,18 @@ class InCallActivity : Activity() {
             }
         )
         refresh()
-        timerHandler.post(timerRunnable)
     }
 
     override fun onResume() {
         super.onResume()
         CallSession.listener = sessionListener
+        timerHandler.removeCallbacks(timerRunnable)
+        timerHandler.post(timerRunnable)
         refresh()
     }
 
     override fun onPause() {
+        timerHandler.removeCallbacks(timerRunnable)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
         }
@@ -152,8 +161,8 @@ class InCallActivity : Activity() {
         try { unregisterReceiver(lockReceiver) } catch (_: RuntimeException) {}
         timerHandler.removeCallbacks(timerRunnable)
         dtmfStopRunnable?.let { timerHandler.removeCallbacks(it) }
-        if (::avatarHalo.isInitialized) UiMotion.stopPulse(avatarHalo)
-        if (::avatarBox.isInitialized) UiMotion.stopPulse(avatarBox)
+        if (::avatarHalo.isInitialized) UiMotion.stopPulse(avatarHalo, restoreAlpha = 0.45f)
+        if (::recordingDot.isInitialized) UiMotion.stopPulse(recordingDot)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
         }
@@ -192,7 +201,7 @@ class InCallActivity : Activity() {
             extraBottomDp = 12
         )
 
-        // Live recording pill (top)
+        // Live recording pill + tap-to-dismiss error
         recordingPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -206,7 +215,20 @@ class InCallActivity : Activity() {
             )
             setPadding(dp(14), dp(7), dp(14), dp(7))
             visibility = View.GONE
+            setOnClickListener {
+                if (!CallRecorder.isRecording && !CallRecorder.lastError.isNullOrEmpty()) {
+                    CallRecorder.clearError()
+                    refresh()
+                }
+            }
         }
+        recordingDot = View(this).apply {
+            background = UiKit.oval(this@InCallActivity, color(R.color.call_red))
+        }
+        recordingPill.addView(
+            recordingDot,
+            LinearLayout.LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(8) }
+        )
         recordingStatusText = TextView(this).apply {
             textSize = 13f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
@@ -218,18 +240,106 @@ class InCallActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(4) }
+        )
+
+        // Live real-time audio level meter bar so user can confirm capture during the call
+        recordingMeterTrack = FrameLayout(this).apply {
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.surface_variant),
+                6f
+            )
+            visibility = View.GONE
+            contentDescription = "مؤشر مستوى صوت التسجيل"
+        }
+        recordingMeterFill = View(this).apply {
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.call_green),
+                6f
+            )
+        }
+        recordingMeterTrack.addView(
+            recordingMeterFill,
+            FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START)
+        )
+        rootView.addView(
+            recordingMeterTrack,
+            LinearLayout.LayoutParams(dp(180), dp(6)).apply { bottomMargin = dp(4) }
+        )
+
+        // Silence warning shown if recording runs > 3s with zero peak signal
+        recordingSilenceText = TextView(this).apply {
+            textSize = 11.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.warning_amber))
+            visibility = View.GONE
+        }
+        rootView.addView(
+            recordingSilenceText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        )
+
+        // One-tap speakerphone helper when recording via mic/software source on earpiece
+        speakerAssistChip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = UiKit.rippleRect(
+                this@InCallActivity,
+                color(R.color.warning_container),
+                24f,
+                color(R.color.accent_ripple),
+                color(R.color.warning_amber),
+                1f
+            )
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            visibility = View.GONE
+            contentDescription = "تفعيل المكبر لتحسين تسجيل صوت الطرف الآخر"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.enableSpeakerForRecording()
+                refresh()
+            }
+        }
+        speakerAssistChip.addView(
+            ImageView(this).apply {
+                setImageDrawable(
+                    UiKit.tintedIcon(this@InCallActivity, R.drawable.ic_speaker, color(R.color.warning_amber), 18)
+                )
+            },
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
+        )
+        speakerAssistChip.addView(TextView(this).apply {
+            text = "فعّل المكبر لسماع صوت الطرف الآخر بالتسجيل"
+            textSize = 12f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.warning_amber))
+        })
+        rootView.addView(
+            speakerAssistChip,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
         )
 
         rootView.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.35f))
 
         // Pulsing halo + circular avatar
         val avatarStage = FrameLayout(this)
-        val haloSize = dp(140)
+        val haloSize = dp(148)
         val avSize = dp(108)
         avatarHalo = View(this).apply {
             background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
-            alpha = 0.55f
+            alpha = 0.45f
         }
         avatarStage.addView(avatarHalo, FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER))
 
@@ -239,7 +349,7 @@ class InCallActivity : Activity() {
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_call_action))
-            background = UiKit.avatarGradient(this@InCallActivity, "متصل")
+            background = UiKit.avatarGradient(this@InCallActivity, "نداء")
         }
         avatarImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -698,7 +808,7 @@ class InCallActivity : Activity() {
         }
         val callerIsNumber = !keyguardLocked && displayName == null && number != null
         callerText.text = when {
-            keyguardLocked -> "متصل"
+            keyguardLocked -> "نداء"
             else -> displayName ?: number ?: "رقم مخفي أو غير معروف"
         }
         callerText.typeface = if (callerIsNumber) UiKit.numeric(this, bold = true)
@@ -711,7 +821,7 @@ class InCallActivity : Activity() {
         numberText.text = if (!keyguardLocked && displayName != null) number.orEmpty() else ""
         numberText.visibility = if (numberText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
 
-        // Avatar & cached photo
+        // Avatar & cached photo (reuses existing GradientDrawable)
         val photo = if (keyguardLocked) null else identity.photoUri
         if (photo != lastPhotoUri) {
             lastPhotoUri = photo
@@ -720,11 +830,11 @@ class InCallActivity : Activity() {
         if (keyguardLocked) {
             avatarImage.visibility = View.GONE
             avatarInitial.visibility = View.VISIBLE
-            avatarInitial.background = UiKit.avatarGradient(this, "متصل")
+            UiKit.applyAvatarGradient(avatarInitial, "نداء")
             avatarInitial.text = "؟"
         } else {
-            val seed = displayName ?: number ?: "متصل"
-            avatarInitial.background = UiKit.avatarGradient(this, seed)
+            val seed = displayName ?: number ?: "نداء"
+            UiKit.applyAvatarGradient(avatarInitial, seed)
             avatarInitial.text = UiKit.avatarInitial(displayName)
         }
 
@@ -798,11 +908,9 @@ class InCallActivity : Activity() {
                 this,
                 color(if (ringing) R.color.call_green_container else R.color.accent_container)
             )
-            UiMotion.startPulse(avatarHalo)
-            UiMotion.startPulse(avatarBox)
+            UiMotion.startPulse(avatarHalo, maxScale = 1.18f, minAlpha = 0.25f, maxAlpha = 0.75f)
         } else {
-            UiMotion.stopPulse(avatarHalo)
-            UiMotion.stopPulse(avatarBox)
+            UiMotion.stopPulse(avatarHalo, restoreAlpha = 0.30f)
         }
 
         val audio = CallSession.audioState
@@ -834,7 +942,7 @@ class InCallActivity : Activity() {
 
         val keepScreenOn = CallSession.prefs(this).disableProximityScreenOff
         keepScreenChip.visibility = if (inCall) View.VISIBLE else View.GONE
-        keepScreenLabel.text = if (keepScreenOn) "الشاشة مضاءة" else "حساس القرب مفعّل"
+        keepScreenLabel.text = if (keepScreenOn) "الشاشة مضاءة دائمًا (حساس القرب معطّل)" else "حساس القرب مفعّل"
         val chipTint = color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
         keepScreenLabel.setTextColor(chipTint)
         keepScreenIcon.setImageDrawable(UiKit.tintedIcon(this, R.drawable.ic_screen_on, chipTint, 18))
@@ -926,17 +1034,84 @@ class InCallActivity : Activity() {
         if (!::durationText.isInitialized) return
         if (::recordingPill.isInitialized) {
             if (CallRecorder.isRecording) {
-                val recTime = CallDuration.format(CallRecorder.elapsedMillis())
+                val level = if (!CallRecorder.isPaused) CallRecorder.sampleLiveLevel() else 0f
+                val elapsedRec = CallRecorder.elapsedMillis()
+                val recTime = CallDuration.format(elapsedRec)
+                val fmt = CallRecorder.activeFormatLabel?.let { " [$it]" } ?: ""
                 val src = CallRecorder.activeSourceLabel?.let { " • $it" } ?: ""
-                recordingStatusText.text = "● جاري التسجيل  $recTime$src"
-                recordingStatusText.setTextColor(color(R.color.call_red))
+                if (CallRecorder.isPaused) {
+                    recordingDot.background = UiKit.oval(this, color(R.color.warning_amber))
+                    UiMotion.stopPulse(recordingDot)
+                    recordingStatusText.text = "متوقف مؤقتًا  $recTime$src$fmt"
+                    recordingStatusText.setTextColor(color(R.color.warning_amber))
+                    recordingPill.background = UiKit.rounded(
+                        this, color(R.color.warning_container), 20f, color(R.color.warning_amber), 1f
+                    )
+                    recordingMeterFill.background = UiKit.rounded(this, color(R.color.warning_amber), 6f)
+                } else {
+                    recordingDot.background = UiKit.oval(this, color(R.color.call_red))
+                    UiMotion.startPulse(recordingDot, maxScale = 1.3f, minAlpha = 0.35f, maxAlpha = 1f)
+                    recordingStatusText.text = "جاري التسجيل  $recTime$src$fmt"
+                    recordingStatusText.setTextColor(color(R.color.call_red))
+                    recordingPill.background = UiKit.rounded(
+                        this, color(R.color.call_red_container), 20f, color(R.color.call_red), 1f
+                    )
+                    val meterColor = if (level > 0.08f) color(R.color.call_green) else color(R.color.call_red)
+                    recordingMeterFill.background = UiKit.rounded(this, meterColor, 6f)
+                }
+                recordingDot.visibility = View.VISIBLE
                 recordingPill.visibility = View.VISIBLE
+
+                // Update live level bar width smoothly
+                recordingMeterTrack.visibility = View.VISIBLE
+                val trackWidth = recordingMeterTrack.width.takeIf { it > 0 } ?: dp(180)
+                val fillWidth = (trackWidth * level.coerceIn(0f, 1f)).toInt()
+                    .coerceAtLeast(if (!CallRecorder.isPaused && level > 0.01f) dp(6) else 0)
+                val fillParams = recordingMeterFill.layoutParams
+                if (fillParams.width != fillWidth) {
+                    fillParams.width = fillWidth
+                    recordingMeterFill.layoutParams = fillParams
+                }
+
+                // Silence alert if recording active > 3s with zero peak amplitude
+                val isSilent = !CallRecorder.isPaused &&
+                    elapsedRec > 3_000L &&
+                    CallRecorder.peakAmplitude == 0
+                if (isSilent) {
+                    recordingSilenceText.text = if (CallRecorder.isDirectCallSource) {
+                        "لا توجد إشارة صوت — جرّب «تعرّف صوتي + AGC» مع المكبر"
+                    } else {
+                        "لا توجد إشارة صوت — فعّل المكبر أو ارفع الصوت"
+                    }
+                    recordingSilenceText.visibility = View.VISIBLE
+                } else {
+                    recordingSilenceText.visibility = View.GONE
+                }
+
+                // Offer one-tap speaker assist when recording via mic/software source on earpiece or silent direct source
+                val route = CallSession.audioState?.route
+                val showAssist = !CallRecorder.isPaused &&
+                    (!CallRecorder.isDirectCallSource || isSilent) &&
+                    (route == null || route == CallAudioState.ROUTE_EARPIECE)
+                speakerAssistChip.visibility = if (showAssist) View.VISIBLE else View.GONE
             } else if (!CallRecorder.lastError.isNullOrEmpty()) {
-                recordingStatusText.text = CallRecorder.lastError
+                UiMotion.stopPulse(recordingDot)
+                recordingDot.visibility = View.GONE
+                recordingStatusText.text = "${CallRecorder.lastError}  (اضغط للإغلاق)"
                 recordingStatusText.setTextColor(color(R.color.on_surface_variant))
+                recordingPill.background = UiKit.rounded(
+                    this, color(R.color.surface_elevated), 20f, color(R.color.stroke_subtle), 1f
+                )
                 recordingPill.visibility = View.VISIBLE
+                recordingMeterTrack.visibility = View.GONE
+                recordingSilenceText.visibility = View.GONE
+                speakerAssistChip.visibility = View.GONE
             } else {
+                UiMotion.stopPulse(recordingDot)
                 recordingPill.visibility = View.GONE
+                recordingMeterTrack.visibility = View.GONE
+                recordingSilenceText.visibility = View.GONE
+                speakerAssistChip.visibility = View.GONE
             }
         }
         val connectTime = call.details?.connectTimeMillis ?: 0L

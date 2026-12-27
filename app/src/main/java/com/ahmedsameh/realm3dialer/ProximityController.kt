@@ -57,7 +57,7 @@ class ProximityController(context: Context) {
             }
             wakeLock = pm.newWakeLock(
                 PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
-                "Realme3Dialer:CallProximity"
+                "NidaaDialer:CallProximity"
             ).apply {
                 setReferenceCounted(false)
                 acquire(MAX_CALL_MILLIS)

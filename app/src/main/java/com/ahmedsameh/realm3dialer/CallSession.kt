@@ -1,6 +1,7 @@
 package com.ahmedsameh.realm3dialer
 
 import android.content.Context
+import android.media.AudioManager
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.InCallService
@@ -10,10 +11,6 @@ import android.telecom.VideoProfile
  * Holds the live telecom calls for the in-call UI and notification.
  * Memory-only: nothing here survives process death, and no call data is
  * persisted, logged or uploaded.
- *
- * Tracks every call Telecom hands the InCallService: a ringing call wins
- * the screen, then the active / dialing one, then a held one. The others
- * stay reachable through the call-waiting actions instead of being invisible.
  *
  * Concurrency: diagnostic logging uses its own lock to avoid lock-order
  * inversion with CallRecorder, and notification/UI callbacks always run
@@ -44,6 +41,9 @@ object CallSession {
     private var prefs: DialPrefs? = null
     /** The single Call instance currently associated with the recorder. */
     private var recordingCall: Call? = null
+    /** Restores previous audio route & volume when speaker-assist was turned on for recording. */
+    private var previousRouteBeforeSpeakerAssist: Int? = null
+    private var previousVoiceCallVolume: Int? = null
     private var proximity: ProximityController? = null
 
     fun logDiagnostic(event: String) {
@@ -91,14 +91,13 @@ object CallSession {
     @Synchronized
     fun detachService(inCallService: InCallService) {
         if (service !== inCallService) return
+        stopRecordingAndRestoreRouteLocked()
         service = null
         callbacks.forEach { (call, callback) ->
             runCatching { call.unregisterCallback(callback) }
         }
         callbacks.clear()
         calls.clear()
-        recordingCall = null
-        if (CallRecorder.isRecording) CallRecorder.stop()
         proximity?.release(waitForNoProximity = true)
         audioState = null
     }
@@ -118,11 +117,14 @@ object CallSession {
                         if (state == Call.STATE_DISCONNECTED) {
                             proximity?.release(waitForNoProximity = true)
                         }
-                        if (CallRecorder.isRecording &&
-                            recordingCall?.state != Call.STATE_ACTIVE
-                        ) {
-                            CallRecorder.stop()
-                            recordingCall = null
+                        // Pause/resume recording smoothly across hold transitions instead of aborting.
+                        if (CallRecorder.isRecording && recordingCall === c) {
+                            when (state) {
+                                Call.STATE_HOLDING -> CallRecorder.pause()
+                                Call.STATE_ACTIVE -> CallRecorder.resume()
+                                Call.STATE_DISCONNECTING, Call.STATE_DISCONNECTED ->
+                                    stopRecordingAndRestoreRouteLocked()
+                            }
                         }
                         if (state == Call.STATE_ACTIVE &&
                             prefs?.autoRecordCalls == true &&
@@ -130,14 +132,11 @@ object CallSession {
                             recordingCall == null
                         ) {
                             appContext?.let { ctx ->
-                                if (CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)) {
-                                    recordingCall = c
-                                }
+                                startRecordingWithAssistLocked(ctx, c)
                             }
                         }
                         if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
-                            if (CallRecorder.isRecording) CallRecorder.stop()
-                            recordingCall = null
+                            stopRecordingAndRestoreRouteLocked()
                         }
                         applyProximityLocked()
                         snapshotLocked()
@@ -159,9 +158,7 @@ object CallSession {
                 recordingCall == null
             ) {
                 appContext?.let { ctx ->
-                    if (CallRecorder.start(ctx, call.details?.handle?.schemeSpecificPart)) {
-                        recordingCall = call
-                    }
+                    startRecordingWithAssistLocked(ctx, call)
                 }
             }
             applyProximityLocked()
@@ -175,13 +172,11 @@ object CallSession {
             callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
             calls.remove(call)
             if (recordingCall === call) {
-                if (CallRecorder.isRecording) CallRecorder.stop()
-                recordingCall = null
+                stopRecordingAndRestoreRouteLocked()
             }
             if (calls.isEmpty()) {
                 proximity?.release(waitForNoProximity = true)
-                if (CallRecorder.isRecording) CallRecorder.stop()
-                recordingCall = null
+                stopRecordingAndRestoreRouteLocked()
                 CallRecorder.clearError()
                 audioState = null
             } else {
@@ -254,8 +249,7 @@ object CallSession {
         synchronized(this) {
             bind(context)
             if (CallRecorder.isRecording) {
-                CallRecorder.stop()
-                recordingCall = null
+                stopRecordingAndRestoreRouteLocked()
                 result = false
                 snapshot = snapshotLocked()
             } else {
@@ -267,16 +261,96 @@ object CallSession {
                     result = false
                     snapshot = snapshotLocked()
                 } else {
-                    val number = call.details?.handle?.schemeSpecificPart
-                    val started = CallRecorder.start(context, number)
-                    if (started) recordingCall = call
-                    result = started
+                    result = startRecordingWithAssistLocked(context, call)
                     snapshot = snapshotLocked()
                 }
             }
         }
         dispatchSnapshot(snapshot)
         return result
+    }
+
+    /** One-tap helper to route audio to speaker and boost volume so the mic captures the remote side. */
+    @Synchronized
+    fun enableSpeakerForRecording() {
+        val currentRoute = audioState?.route
+        if (currentRoute != CallAudioState.ROUTE_SPEAKER) {
+            if (previousRouteBeforeSpeakerAssist == null && currentRoute != null) {
+                previousRouteBeforeSpeakerAssist = currentRoute
+            }
+            setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+        }
+        if (prefs?.boostSpeakerVolumeOnRecord != false) {
+            boostVoiceCallVolumeLocked()
+        }
+    }
+
+    private fun boostVoiceCallVolumeLocked() {
+        val ctx = appContext ?: return
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return
+        try {
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            val curVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+            val targetVol = (maxVol * 0.9f).toInt().coerceIn(1, maxVol)
+            if (curVol < targetVol) {
+                if (previousVoiceCallVolume == null) {
+                    previousVoiceCallVolume = curVol
+                }
+                am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0)
+                logDiagnostic("speaker volume boosted $curVol -> $targetVol/$maxVol")
+            }
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    private fun restoreVoiceCallVolumeLocked() {
+        val oldVol = previousVoiceCallVolume ?: return
+        previousVoiceCallVolume = null
+        val ctx = appContext ?: return
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return
+        runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, oldVol, 0) }
+    }
+
+    private fun startRecordingWithAssistLocked(context: Context, call: Call): Boolean {
+        val number = call.details?.handle?.schemeSpecificPart
+        val started = CallRecorder.start(context, number)
+        if (!started) return false
+        recordingCall = call
+        if (call.state == Call.STATE_HOLDING) {
+            CallRecorder.pause()
+        }
+        // Only auto-switch earpiece -> speaker when user opted in AND we are on an
+        // acoustic/microphone source (not direct VOICE_CALL line capture).
+        val currentRoute = audioState?.route
+        val shouldAssist = prefs?.speakerAssistOnRecord == true &&
+            !CallRecorder.isDirectCallSource &&
+            (currentRoute == null || currentRoute == CallAudioState.ROUTE_EARPIECE)
+        if (shouldAssist) {
+            previousRouteBeforeSpeakerAssist = currentRoute ?: CallAudioState.ROUTE_EARPIECE
+            setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            if (prefs?.boostSpeakerVolumeOnRecord == true) {
+                boostVoiceCallVolumeLocked()
+            }
+            logDiagnostic("speaker assist enabled for recording")
+        }
+        return true
+    }
+
+    private fun stopRecordingAndRestoreRouteLocked() {
+        if (CallRecorder.isRecording) {
+            CallRecorder.stop()
+        }
+        recordingCall = null
+        restoreVoiceCallVolumeLocked()
+        val restoreRoute = previousRouteBeforeSpeakerAssist
+        previousRouteBeforeSpeakerAssist = null
+        if (restoreRoute != null &&
+            calls.isNotEmpty() &&
+            audioState?.route == CallAudioState.ROUTE_SPEAKER
+        ) {
+            setAudioRoute(restoreRoute)
+            logDiagnostic("speaker assist restored route=$restoreRoute")
+        }
     }
 
     fun setMuted(muted: Boolean) {

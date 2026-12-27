@@ -14,16 +14,19 @@ import android.os.Looper
 import android.util.LruCache
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
-import android.view.WindowInsets
 import android.widget.ImageView
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
  * Shared visual tokens, bundled Google Fonts (Cairo + Plus Jakarta Sans),
- * drawable helpers, and async thumbnail loading with an in-memory LRU cache.
+ * drawable helpers, and async downsampled thumbnail loading with LRU cache.
  */
 object UiKit {
 
@@ -38,7 +41,8 @@ object UiKit {
     private val photoCache = object : LruCache<String, Bitmap>(
         ((Runtime.getRuntime().maxMemory() / 1024L).toInt() / 16).coerceIn(2048, 8192)
     ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     private val avatarPalette = listOf(
@@ -149,14 +153,29 @@ object UiKit {
     )
 
     fun avatarGradient(context: Context, seed: String): GradientDrawable {
-        val idx = if (seed.isEmpty()) 0 else abs(seed.hashCode()) % avatarPalette.size
-        val (s, e) = avatarPalette[idx]
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(context.getColor(s), context.getColor(e))
-        ).apply {
+        val colors = avatarGradientColors(context, seed)
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
             shape = GradientDrawable.OVAL
         }
+    }
+
+    /** Updates an existing oval GradientDrawable in place to avoid allocations during scrolling. */
+    fun applyAvatarGradient(view: View, seed: String) {
+        val colors = avatarGradientColors(view.context, seed)
+        val existing = view.background as? GradientDrawable
+        if (existing != null) {
+            existing.colors = colors
+        } else {
+            view.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+                shape = GradientDrawable.OVAL
+            }
+        }
+    }
+
+    private fun avatarGradientColors(context: Context, seed: String): IntArray {
+        val idx = if (seed.isEmpty()) 0 else abs(seed.hashCode()) % avatarPalette.size
+        val (s, e) = avatarPalette[idx]
+        return intArrayOf(context.getColor(s), context.getColor(e))
     }
 
     fun tintedIcon(context: Context, resId: Int, color: Int, sizeDp: Int = 22): Drawable? {
@@ -172,9 +191,8 @@ object UiKit {
     }
 
     /**
-     * Async contact thumbnail loader backed by an in-memory LruCache.
-     * Clears any previous bitmap immediately when recycled and checks
-     * [tag] before binding on the UI thread to prevent image flashing.
+     * Async contact thumbnail loader with power-of-2 downsampling (max 256px)
+     * and an in-memory LRU cache to prevent OOM and frame drops on Realme 3.
      */
     fun loadPhoto(
         context: Context,
@@ -206,11 +224,7 @@ object UiKit {
         fallbackView.visibility = View.VISIBLE
         val appCtx = context.applicationContext
         ioExecutor.execute {
-            val bitmap = runCatching {
-                appCtx.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()
+            val bitmap = decodeSampledBitmap(appCtx, uri, maxDimPx = 256)
             if (bitmap != null) {
                 photoCache.put(key, bitmap)
             }
@@ -231,6 +245,33 @@ object UiKit {
         }
     }
 
+    private fun decodeSampledBitmap(context: Context, uri: Uri, maxDimPx: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return@runCatching context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > maxDimPx * 2 ||
+                bounds.outHeight / sampleSize > maxDimPx * 2
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        }.getOrNull()
+    }
+
     /** Enables edge-to-edge layout on API 29+. */
     fun enableEdgeToEdge(window: Window) {
         @Suppress("DEPRECATION")
@@ -241,7 +282,7 @@ object UiKit {
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
     }
 
-    /** Reads system bar insets safely on API 29+. */
+    /** Reads system bar and cutout insets safely on API 29+. */
     fun applySystemBarPadding(
         target: View,
         applyTop: Boolean = true,
@@ -257,15 +298,34 @@ object UiKit {
         val extraBottom = dp(target.context, extraBottomDp)
         target.setOnApplyWindowInsetsListener { v, insets ->
             @Suppress("DEPRECATION")
-            val top = if (applyTop) insets.systemWindowInsetTop else 0
+            val topInset = maxOf(
+                if (applyTop) insets.systemWindowInsetTop else 0,
+                if (applyTop) insets.displayCutout?.safeInsetTop ?: 0 else 0
+            )
             @Suppress("DEPRECATION")
-            val bottom = if (applyBottom) insets.systemWindowInsetBottom else 0
+            val bottomInset = if (applyBottom) insets.systemWindowInsetBottom else 0
             v.setPadding(
                 baseLeft,
-                if (applyTop) baseTop + top + extraTop else baseTop,
+                if (applyTop) baseTop + topInset + extraTop else baseTop,
                 baseRight,
-                if (applyBottom) baseBottom + bottom + extraBottom else baseBottom
+                if (applyBottom) baseBottom + bottomInset + extraBottom else baseBottom
             )
+            insets
+        }
+        target.requestApplyInsets()
+    }
+
+    /** Adds navigation-bar inset to a view's bottomMargin (e.g., floating snackbar). */
+    fun applyBottomMarginInset(target: View, baseBottomDp: Int) {
+        val basePx = dp(target.context, baseBottomDp)
+        target.setOnApplyWindowInsetsListener { v, insets ->
+            @Suppress("DEPRECATION")
+            val bottomInset = insets.systemWindowInsetBottom
+            val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null) {
+                lp.bottomMargin = basePx + bottomInset
+                v.layoutParams = lp
+            }
             insets
         }
         target.requestApplyInsets()
@@ -282,24 +342,25 @@ object UiKit {
 
     private val timeOnlyFormat = object : ThreadLocal<java.text.SimpleDateFormat>() {
         override fun initialValue() =
-            java.text.SimpleDateFormat("h:mm a", java.util.Locale("ar"))
+            java.text.SimpleDateFormat("h:mm a", Locale("ar"))
     }
     private val shortDateFormat = object : ThreadLocal<java.text.SimpleDateFormat>() {
         override fun initialValue() =
-            java.text.SimpleDateFormat("d MMM، h:mm a", java.util.Locale("ar"))
+            java.text.SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
     }
 
-    /** Readable Egyptian/Arabic relative date formatting for recents and recordings. */
+    /** Readable Arabic relative date formatting that handles year boundaries accurately. */
     fun relativeTimeLabel(timeMillis: Long): String {
-        val now = java.util.Calendar.getInstance()
-        val then = java.util.Calendar.getInstance().apply { timeInMillis = timeMillis }
-        val timeOnly = timeOnlyFormat.get()!!.format(java.util.Date(timeMillis))
-        val sameYear = now.get(java.util.Calendar.YEAR) == then.get(java.util.Calendar.YEAR)
-        val dayDiff = now.get(java.util.Calendar.DAY_OF_YEAR) - then.get(java.util.Calendar.DAY_OF_YEAR)
-        return when {
-            sameYear && dayDiff == 0 -> "اليوم، $timeOnly"
-            sameYear && dayDiff == 1 -> "أمس، $timeOnly"
-            else -> shortDateFormat.get()!!.format(java.util.Date(timeMillis))
-        }
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = timeMillis }
+        val timeOnly = timeOnlyFormat.get()!!.format(Date(timeMillis))
+        val isToday = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+        if (isToday) return "اليوم، $timeOnly"
+        val yesterdayCheck = (then.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val isYesterday = now.get(Calendar.YEAR) == yesterdayCheck.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == yesterdayCheck.get(Calendar.DAY_OF_YEAR)
+        if (isYesterday) return "أمس، $timeOnly"
+        return shortDateFormat.get()!!.format(Date(timeMillis))
     }
 }

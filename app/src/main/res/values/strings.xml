@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">متصل</string>
-    <string name="incall_service_label">خدمة مكالمات متصل</string>
+    <string name="app_name">نداء</string>
+    <string name="incall_service_label">خدمة مكالمات نداء</string>
     <string name="recorder_helper_label">مساعد توافق التسجيل (اختياري)</string>
     <string name="recorder_helper_description">مكوّن توافق اختياري لا يقرأ الشاشة أو جهات الاتصال ولا يضمن تسجيل طرفَي المكالمة. التسجيل يبدأ فقط من زر ظاهر داخل المكالمة وبعد موافقة الأطراف.</string>
 </resources>
