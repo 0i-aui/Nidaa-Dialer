@@ -1,19 +1,18 @@
-# Stable signing key (rotated once, Pachat seq 492-501)
+# Release signing key
 
 `dialer.keystore.b64` is a dedicated signing key kept in this private
 repository so CI builds install over previous builds instead of forcing
 an uninstall (each CI runner otherwise generates a different debug key).
+The previous key was retired after its passwords were removed from the
+repository and it became unusable for CI signing; the current key was
+generated for version 0.6.0 (Color-Dialer), alias `dialer`.
 
-The first key and its passwords were committed in repository history,
-so Ahmed retired it: anyone who could read the history could sign
-updates with it. The replacement key was generated once inside CI
-from GitHub Secrets (`DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`,
-`DIALER_KEY_PASSWORD`) — its passwords have never been in a tracked
-file or passed through any agent. Gradle reads them from the
-environment in CI, or from the git-ignored `local.properties`
-(`dialer.storePassword`, `dialer.keyAlias`, `dialer.keyPassword`) for
-local builds. Rotating meant one uninstall/reinstall on Ahmed's
-phone; updates after that install over the previous build again.
+The passwords are never tracked: CI reads them from GitHub Actions
+secrets (`DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`,
+`DIALER_KEY_PASSWORD`) and local builds from the git-ignored
+`local.properties` (`dialer.storePassword`, `dialer.keyAlias`,
+`dialer.keyPassword`). A partial set of secrets is a hard error, never
+a silent fallback.
 
 Anyone who can read this repository gets the keystore file, so the
 passwords must stay long and secret-only. Move the keystore itself
