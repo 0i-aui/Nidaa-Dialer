@@ -1016,9 +1016,22 @@ class MainActivity : Activity() {
             .setMessage("هل تريد حذف ${rec.name}؟")
             .setPositiveButton("حذف") { _, _ ->
                 if (playingPath == rec.key) stopPlayback()
-                if (rec.uri != null) contentResolver.delete(rec.uri, null, null)
-                else rec.file?.delete()
-                refreshRecordings()
+                val deleted = runCatching {
+                    if (rec.uri != null) {
+                        contentResolver.delete(rec.uri, null, null) > 0
+                    } else {
+                        rec.file?.delete() == true
+                    }
+                }.getOrDefault(false)
+                if (deleted) {
+                    refreshRecordings()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "تعذّر حذف التسجيل؛ قد يكون المجلد غير متاح.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
             .setNegativeButton("إلغاء", null)
             .show()
