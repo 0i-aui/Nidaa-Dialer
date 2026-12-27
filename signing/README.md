@@ -1,4 +1,4 @@
-# Stable signing key (rotated once, Pachat seq 492-501)
+# Stable signing key (rotated to dialer-release-v3)
 
 `dialer.keystore.b64` is a dedicated signing key kept in this private
 repository so CI builds install over previous builds instead of forcing
@@ -17,6 +17,10 @@ local builds. The release workflow runs `verifyReleaseSigning` first and
 reports whether the store password, alias, or key password is wrong before
 Gradle starts packaging. Rotating meant one uninstall/reinstall on Ahmed's
 phone; updates after that install over the previous build again.
+
+The current alias is `dialer-release-v3`. This rotation intentionally
+requires uninstalling builds signed by the previous key before installing the
+new release.
 
 Anyone who can read this repository gets the keystore file, so the
 passwords must stay long and secret-only. Move the keystore itself
