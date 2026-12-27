@@ -116,7 +116,9 @@ android {
             } catch (e: IllegalArgumentException) {
                 throw GradleException("Signing keystore is not valid base64", e)
             }
-            val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+            // The release keystore is intentionally JKS so store and key
+            // passwords are deterministic and compatible with Android Gradle.
+            val keyStore = KeyStore.getInstance("JKS")
             try {
                 keyStore.load(keystoreBytes.inputStream(), secrets.first.toCharArray())
             } catch (e: Exception) {
