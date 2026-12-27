@@ -51,11 +51,11 @@ jobs:
       # Keep verification independent from release-signing secrets. A stale or
       # mismatched keystore must not hide compile or test results.
       - name: Build debug APK (unsigned verification)
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1'))
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1'))
         uses: actions/upload-artifact@v4
         with:
           name: dialer-debug-apk
