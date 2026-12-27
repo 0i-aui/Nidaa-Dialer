@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -26,6 +27,15 @@ import android.view.animation.OvershootInterpolator
 object UiMotion {
 
     private const val PULSE_TAG = 0x55494D4F // "UIMO"
+
+    private val avatarPairs = arrayOf(
+        intArrayOf(R.color.avatar_1, R.color.avatar_2),
+        intArrayOf(R.color.avatar_3, R.color.avatar_4),
+        intArrayOf(R.color.avatar_5, R.color.avatar_6),
+        intArrayOf(R.color.avatar_7, R.color.avatar_8),
+        intArrayOf(R.color.avatar_9, R.color.avatar_10),
+        intArrayOf(R.color.avatar_11, R.color.avatar_12)
+    )
 
     fun animationsEnabled(context: Context): Boolean = try {
         Settings.Global.getFloat(
@@ -57,6 +67,23 @@ object UiMotion {
         )
     }
 
+    /** Circular fill with a ripple for the round dialpad keys. */
+    fun circleRipple(
+        context: Context,
+        fill: Int,
+        ripple: Int
+    ): RippleDrawable {
+        fun oval(color: Int): GradientDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+        return RippleDrawable(
+            ColorStateList.valueOf(ripple),
+            oval(fill),
+            oval(0xFFFFFFFF.toInt())
+        )
+    }
+
     /** Two-stop diagonal gradient for avatars and the call button. */
     fun gradientBackground(
         context: Context,
@@ -74,25 +101,46 @@ object UiMotion {
         }
     }
 
+    /** Stable two-tone avatar gradient chosen from the name/number. */
+    fun avatarBackground(
+        context: Context,
+        key: String,
+        radiusDp: Int
+    ): GradientDrawable {
+        val hash = key.fold(7) { acc, ch -> acc * 31 + ch.code }
+        val pair = avatarPairs[(hash and Int.MAX_VALUE) % avatarPairs.size]
+        return gradientBackground(
+            context,
+            context.getColor(pair[0]),
+            context.getColor(pair[1]),
+            radiusDp
+        )
+    }
+
     /**
      * Scale-down while pressed, spring back on release. The touch is
      * never consumed, so click and long-click handlers still fire and
      * the ripple still runs.
      */
-    fun pressFeedback(view: View) {
+    fun pressFeedback(view: View, haptic: Boolean = false) {
         view.setOnTouchListener { v, event ->
             if (animationsEnabled(v.context)) {
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> v.animate()
-                        .scaleX(0.95f).scaleY(0.95f)
-                        .setDuration(90L)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    MotionEvent.ACTION_DOWN -> {
+                        if (haptic) {
+                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
+                        v.animate()
+                            .scaleX(0.92f).scaleY(0.92f)
+                            .setDuration(80L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
                         v.animate()
                             .scaleX(1f).scaleY(1f)
-                            .setDuration(160L)
-                            .setInterpolator(OvershootInterpolator(2f))
+                            .setDuration(180L)
+                            .setInterpolator(OvershootInterpolator(2.2f))
                             .start()
                 }
             }
@@ -104,12 +152,13 @@ object UiMotion {
     fun enterPanel(panel: View, fromStart: Boolean) {
         if (!animationsEnabled(panel.context)) return
         val density = panel.resources.displayMetrics.density
+        panel.animate().cancel()
         panel.alpha = 0f
-        panel.translationX = (if (fromStart) 28f else -28f) * density
+        panel.translationX = (if (fromStart) 30f else -30f) * density
         panel.animate()
             .alpha(1f)
             .translationX(0f)
-            .setDuration(240L)
+            .setDuration(230L)
             .setInterpolator(DecelerateInterpolator())
             .start()
     }
@@ -122,7 +171,7 @@ object UiMotion {
         view.scaleY = 1.05f
         view.animate()
             .scaleX(1f).scaleY(1f)
-            .setDuration(180L)
+            .setDuration(190L)
             .setInterpolator(OvershootInterpolator(2.5f))
             .start()
     }
@@ -140,6 +189,24 @@ object UiMotion {
                 change()
                 view.animate().alpha(1f).setDuration(160L).start()
             }
+            .start()
+    }
+
+    /** Fade/slide a section in when it becomes visible. */
+    fun reveal(view: View, fromBelow: Boolean = true) {
+        if (!animationsEnabled(view.context)) {
+            view.visibility = View.VISIBLE
+            return
+        }
+        val density = view.resources.displayMetrics.density
+        view.visibility = View.VISIBLE
+        view.alpha = 0f
+        view.translationY = (if (fromBelow) 12f else -12f) * density
+        view.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(200L)
+            .setInterpolator(DecelerateInterpolator())
             .start()
     }
 

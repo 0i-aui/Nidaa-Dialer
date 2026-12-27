@@ -1,6 +1,7 @@
 package com.ahmedsameh.realm3dialer
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -521,7 +522,7 @@ class InCallActivity : Activity() {
                 ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
         }
         callerText.text = when {
-            keyguardLocked -> "متصل"
+            keyguardLocked -> "Color-Dialer"
             else -> displayName ?: number ?: "رقم مخفي أو غير معروف"
         }
         // A bare number reads LTR even inside the RTL screen; a name or
@@ -687,15 +688,19 @@ class InCallActivity : Activity() {
         } else {
             "حساس القرب: مفعّل"
         }
-        keepScreenChip.background = UiMotion.rippleBackground(
-            this,
-            color(if (keepScreenOn) R.color.accent_container else R.color.surface_variant),
-            18,
-            color(R.color.accent_container)
-        )
-        keepScreenChip.setTextColor(
-            color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
-        )
+        val previousKeep = keepScreenChip.getTag(TOGGLE_TAG) as? Boolean
+        if (previousKeep != keepScreenOn) {
+            keepScreenChip.setTag(TOGGLE_TAG, keepScreenOn)
+            keepScreenChip.background = UiMotion.rippleBackground(
+                this,
+                color(if (keepScreenOn) R.color.accent_container else R.color.surface_variant),
+                18,
+                color(R.color.accent_container)
+            )
+            keepScreenChip.setTextColor(
+                color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
+            )
+        }
         keepScreenChip.contentDescription = keepScreenChip.text
 
         applyKeepScreenOn()
@@ -734,6 +739,13 @@ class InCallActivity : Activity() {
     }
 
     private fun setToggle(button: Button, active: Boolean, label: String) {
+        val previous = button.getTag(TOGGLE_TAG) as? Boolean
+        button.contentDescription =
+            label + if (active) "، مفعّل" else "، غير مفعّل"
+        // Rebuilding a RippleDrawable on every call state refresh was
+        // wasted work on the Realme 3; only restyle when it changes.
+        if (previous == active) return
+        button.setTag(TOGGLE_TAG, active)
         button.background = UiMotion.rippleBackground(
             this,
             color(if (active) R.color.accent_container else R.color.surface_variant),
@@ -741,8 +753,7 @@ class InCallActivity : Activity() {
             color(R.color.accent_container)
         )
         button.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        button.contentDescription =
-            label + if (active) "، مفعّل" else "، غير مفعّل"
+        if (previous != null) UiMotion.pop(button)
     }
 
     /** FLAG_KEEP_SCREEN_ON only while this UI shows and the user opted in. */
@@ -792,6 +803,7 @@ class InCallActivity : Activity() {
 
     private companion object {
         const val REQUEST_RECORD_AUDIO = 4301
+        const val TOGGLE_TAG = 0x544F474C // "TOGL"
     }
 
     private fun stateName(state: Int): String = when (state) {
@@ -840,6 +852,7 @@ class SwipeToAnswerView(context: Context) : View(context) {
     private var dragX = 0f
     private var downX = 0f
     private var dragging = false
+    private var snapAnimator: ValueAnimator? = null
 
     // Theme colors, not fixed hex, so light/dark both read correctly.
     private val trackPaint = android.graphics.Paint().apply {
@@ -888,6 +901,7 @@ class SwipeToAnswerView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                snapAnimator?.cancel()
                 downX = event.x
                 dragging = true
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -905,10 +919,13 @@ class SwipeToAnswerView(context: Context) : View(context) {
                 when {
                     dragX > threshold -> onAnswer?.invoke()
                     dragX < -threshold -> onReject?.invoke()
+                    else -> snapBack()
                 }
-                dragX = 0f
+                if (dragX > threshold || dragX < -threshold) {
+                    dragX = 0f
+                    invalidate()
+                }
                 dragging = false
-                invalidate()
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     performClick()
                 }
@@ -921,6 +938,32 @@ class SwipeToAnswerView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         super.performClick()
         return true
+    }
+
+    override fun onDetachedFromWindow() {
+        snapAnimator?.cancel()
+        snapAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    /** Spring the knob back to the middle when the drag was too short. */
+    private fun snapBack() {
+        val start = dragX
+        if (start == 0f || !UiMotion.animationsEnabled(context)) {
+            dragX = 0f
+            invalidate()
+            return
+        }
+        snapAnimator?.cancel()
+        snapAnimator = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = 180L
+            interpolator = android.view.animation.OvershootInterpolator(1.8f)
+            addUpdateListener {
+                dragX = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     private fun dp(value: Int): Float =

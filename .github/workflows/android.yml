@@ -3,13 +3,12 @@ name: Android
 on:
   push:
     branches: [main, "feat/**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
-# Read-only everywhere (Instinct, seq 519). Pull-request runs get no
-# Secrets and no write token. The neutral-subject signing-key rotation
-# is complete (Pachat seq 522, 529, 548-552), so the former rotate job is
-# removed; no job needs write access.
+# Read-only by default. Only the tag release job requests contents:write
+# to publish the signed release APK as a GitHub Release asset.
 permissions:
   contents: read
 
@@ -67,3 +66,85 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+  # Tag push (v*) builds the signed release APK and publishes it as a
+  # GitHub Release asset.
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Accept Android SDK licenses and install packages
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build signed release APK
+        env:
+          DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
+          DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
+          DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify release APK is signed
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose "$APK"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/release-notes.md <<'NOTES'
+          ## Color-Dialer v0.6.0 (versionCode 12)
+
+          ### الاسم الجديد
+          - التطبيق أصبح **Color-Dialer** في المشغّل والإشعارات وشاشة القفل.
+
+          ### جهات الاتصال
+          - إضافة جهة اتصال جديدة من تبويب «جهات الاتصال» أو حفظ الرقم من لوحة المفاتيح.
+          - تعديل وحذف جهة اتصال من شاشة جهة الاتصال مع تأكيد قبل الحذف.
+          - صلاحية `WRITE_CONTACTS` تُطلب عند أول إضافة/تعديل/حذف فقط، والكتابة محلية على الجهاز.
+
+          ### الواجهة والحركات
+          - مفاتيح لوحة مفاتيح دائرية بحروف أصغر، ألوان صورة رمزية لكل جهة اتصال.
+          - ripple على كروت القوائم، وأيقونات التنقل السفلي تتلوّن مع التبويب النشط.
+          - حركات ظهور/ضغط/تبديل أنعم واهتزاز خفيف لمفاتيح الأرقام.
+
+          ### الأداء
+          - بناء التبويبات عند أول فتح بدل بدء التشغيل.
+          - محوّل واحد لكتابة لوحة المفاتيح وذاكرة مؤقتة صغيرة لبحث جهة الاتصال.
+          - تحديث حالة أزرار المكالمة فقط عند تغيّرها.
+
+          📦 ملف الـ APK الموقّع مرفق بهذا الإصدار.
+          NOTES
+          gh release create "${GITHUB_REF_NAME}" \
+            app/build/outputs/apk/release/app-release.apk \
+            --title "v0.6.0 — Color-Dialer" \
+            --notes-file /tmp/release-notes.md \
+            --latest

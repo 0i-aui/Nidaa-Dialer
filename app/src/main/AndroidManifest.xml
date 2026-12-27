@@ -9,9 +9,13 @@
          Read-only, requested only when the recents tab first opens and
          after the dialer role is held; nothing is copied or uploaded. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
-    <!-- Contacts tab + caller name/photo. Read-only, requested only when
-         the contacts tab first opens; no WRITE_CONTACTS, no export. -->
+    <!-- Contacts tab + caller name/photo. READ_CONTACTS is requested when
+         the contacts tab first opens. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Adding, editing and deleting contacts from the device contacts
+         provider. Requested only when the user taps add/edit/delete in
+         the contacts tab; nothing is exported or uploaded. -->
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <!-- Incoming-call full-screen intent on the lock screen (API 29 path).
          On newer Android this is an appop the user can revoke; the classic
          notification still posts without it. -->

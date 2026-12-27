@@ -113,7 +113,7 @@ object CallNotification {
             ContactLookup.lookup(context, number)
         }
         val displayName = if (keyguardLocked) {
-            "متصل"
+            "Color-Dialer"
         } else {
             identity.displayName
                 ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
@@ -152,7 +152,7 @@ object CallNotification {
         val publicVersion = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(stateLine)
-            .setContentText("متصل")
+            .setContentText("Color-Dialer")
             .setContentIntent(openIntent)
             .build()
 

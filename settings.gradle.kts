@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Realme3Dialer"
+rootProject.name = "Color-Dialer"
 include(":app")
