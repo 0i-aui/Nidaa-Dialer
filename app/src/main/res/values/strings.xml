@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Color-Dialer</string>
     <string name="incall_service_label">خدمة مكالمات Color-Dialer</string>
+    <string name="recorder_service_label">مساعد تسجيل المكالمات</string>
+    <string name="recorder_service_description">يتيح زر تسجيل المكالمة داخل التطبيق. التسجيل لا يبدأ إلا بضغطك على زر التسجيل أثناء المكالمة وبعلم الطرفين، مع مؤشر ظاهر. الخدمة لا تقرأ محتوى الشاشة ولا تنفذ أي إيماءات.</string>
 </resources>

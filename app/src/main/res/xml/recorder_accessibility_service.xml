@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal, inert accessibility service (Cube ACR Helper pattern):
+     no window content retrieval, no gestures, no filtering of other
+     apps. It exists only as the user-enabled gate for the visible
+     in-call record button. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canPerformGestures="false"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/recorder_service_description"
+    android:notificationTimeout="100" />

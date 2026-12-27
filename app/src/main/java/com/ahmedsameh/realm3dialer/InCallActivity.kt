@@ -3,6 +3,7 @@ package com.ahmedsameh.realm3dialer
 import android.Manifest
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Intent
@@ -711,6 +712,21 @@ class InCallActivity : Activity() {
         if (CallRecorder.isRecording) {
             CallSession.toggleRecording(this)
             refresh()
+            return
+        }
+        if (!RecorderAccessibilityService.isEnabled(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("تفعيل مساعد التسجيل")
+                .setMessage(
+                    "للتسجيل لازم تفعّل خدمة «مساعد تسجيل المكالمات» من إعدادات " +
+                        "إمكانية الوصول، وتمنح صلاحية الميكروفون. التسجيل يبدأ " +
+                        "بضغطك فقط وبعلم الطرفين، مع مؤشر ظاهر أثناء التسجيل."
+                )
+                .setPositiveButton("فتح الإعدادات") { _, _ ->
+                    RecorderAccessibilityService.openSettings(this)
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
             return
         }
         if (!CallRecorder.hasPermission(this)) {

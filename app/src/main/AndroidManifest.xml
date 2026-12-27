@@ -106,6 +106,23 @@
                 android:value="true" />
         </service>
 
+        <!-- Cube ACR Helper pattern, in-app: the accessibility service
+             is the user-enabled gate for call recording (see
+             RecorderAccessibilityService). It reads no window content
+             and performs no gestures. -->
+        <service
+            android:name=".RecorderAccessibilityService"
+            android:exported="true"
+            android:label="@string/recorder_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/recorder_accessibility_service" />
+        </service>
+
         <!-- Notification actions only; not exported, so nothing outside
              this app can answer/reject/end a call through it. -->
         <receiver

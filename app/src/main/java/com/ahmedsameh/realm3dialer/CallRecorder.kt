@@ -3,6 +3,7 @@ package com.ahmedsameh.realm3dialer
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Environment
 import android.os.SystemClock
@@ -14,10 +15,19 @@ import java.util.Locale
 /**
  * Visible, on-device call recorder for Android 10 (API 29) / Realme 3.
  *
- * Non-system apps on Android 10 do not hold CAPTURE_AUDIO_OUTPUT, so
- * VOICE_CALL may be rejected by the OS; we try VOICE_CALL first and
- * cleanly fall back to VOICE_COMMUNICATION then MIC. Always paired with
- * a visible indicator and timer in [InCallActivity] and [CallNotification].
+ * Cube ACR Helper pattern, in-app (this is a private sideload, not on
+ * Google Play, so no separate helper app is needed): recording only
+ * starts from the visible in-call button, only while
+ * [RecorderAccessibilityService] is enabled by the user, and always
+ * with the visible indicator + timer in [InCallActivity]. Never
+ * automatic, never silent: both parties must know (Ahmed's rule).
+ *
+ * Non-system apps do not hold CAPTURE_AUDIO_OUTPUT, so VOICE_CALL
+ * usually yields silence; VOICE_RECOGNITION is tried first (the
+ * source Cube ACR recommends on Android 10-14), then
+ * VOICE_COMMUNICATION, MIC, and VOICE_CALL last. The other party's
+ * voice is NOT guaranteed on any device: it depends on the OEM audio
+ * HAL, and speaker/Bluetooth routing may lose it entirely.
  */
 object CallRecorder {
 
@@ -46,6 +56,8 @@ object CallRecorder {
 
     private var recorder: MediaRecorder? = null
     private var activeFile: File? = null
+    private var audioManager: AudioManager? = null
+    private var previousAudioMode: Int? = null
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -68,14 +80,23 @@ object CallRecorder {
             return false
         }
 
+        // MODE_IN_COMMUNICATION routes the call audio path the way
+        // voice-communication capture expects; restored on stop.
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager = am
+        if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            previousAudioMode = am.mode
+            try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) {}
+        }
+
         val dir = recordingsDir(context)
         val outFile = File(dir, buildFileName(number, System.currentTimeMillis()))
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_CALL to "خط المكالمة",
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION to "ميكروفون المكالمة",
             MediaRecorder.AudioSource.VOICE_RECOGNITION to "ميكروفون واضح",
-            MediaRecorder.AudioSource.MIC to "الميكروفون"
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION to "ميكروفون المكالمة",
+            MediaRecorder.AudioSource.MIC to "الميكروفون",
+            MediaRecorder.AudioSource.VOICE_CALL to "خط المكالمة"
         )
 
         for ((source, label) in sources) {
@@ -92,9 +113,19 @@ object CallRecorder {
             if (outFile.exists()) outFile.delete()
         }
 
+        restoreAudioMode()
         lastError = "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
         CallSession.logDiagnostic("recorder failed all audio sources")
         return false
+    }
+
+    private fun restoreAudioMode() {
+        val prev = previousAudioMode
+        previousAudioMode = null
+        if (prev != null) {
+            try { audioManager?.mode = prev } catch (_: Exception) {}
+        }
+        audioManager = null
     }
 
     fun clearError() {
@@ -159,6 +190,7 @@ object CallRecorder {
             }
         }
 
+        restoreAudioMode()
         if (wasRecording) {
             CallSession.logDiagnostic("recorder stopped")
         }
@@ -173,6 +205,15 @@ object CallRecorder {
         }
 
     fun listRecordings(context: Context): List<RecordingFile> {
+        // MODE_IN_COMMUNICATION routes the call audio path the way
+        // voice-communication capture expects; restored on stop.
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager = am
+        if (am != null && am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            previousAudioMode = am.mode
+            try { am.mode = AudioManager.MODE_IN_COMMUNICATION } catch (_: Exception) {}
+        }
+
         val dir = recordingsDir(context)
         val files = dir.listFiles { f ->
             f.isFile && f.name.endsWith(".m4a", ignoreCase = true) && f.length() > 0L
