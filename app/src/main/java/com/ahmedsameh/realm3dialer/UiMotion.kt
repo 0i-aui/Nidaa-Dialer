@@ -100,17 +100,22 @@ object UiMotion {
         }
     }
 
-    /** Panel entrance: fade in while sliding from the tab's side. */
+    /** Panel entrance: fade in while sliding gently from the tab's side. */
     fun enterPanel(panel: View, fromStart: Boolean) {
-        if (!animationsEnabled(panel.context)) return
+        if (!animationsEnabled(panel.context)) {
+            panel.alpha = 1f
+            panel.translationX = 0f
+            return
+        }
+        panel.animate().cancel()
         val density = panel.resources.displayMetrics.density
         panel.alpha = 0f
-        panel.translationX = (if (fromStart) 28f else -28f) * density
+        panel.translationX = (if (fromStart) 22f else -22f) * density
         panel.animate()
             .alpha(1f)
             .translationX(0f)
-            .setDuration(240L)
-            .setInterpolator(DecelerateInterpolator())
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
             .start()
     }
 

@@ -11,12 +11,18 @@ import android.telecom.VideoProfile
  * Memory-only: nothing here survives process death, and no call data is
  * persisted, logged or uploaded.
  *
- * Tracks every call Telecom hands the InCallService (addressing Instinct's
- * seq 269 limitation): a ringing call wins the screen, then the active /
- * dialing one, then a held one. The others stay reachable through the
- * call-waiting actions instead of being invisible.
+ * Tracks every call Telecom hands the InCallService: a ringing call wins
+ * the screen, then the active / dialing one, then a held one. The others
+ * stay reachable through the call-waiting actions instead of being invisible.
+ *
+ * Concurrency: diagnostic logging uses its own lock to avoid lock-order
+ * inversion with CallRecorder, and notification/UI callbacks always run
+ * outside the CallSession monitor lock.
  */
 object CallSession {
+
+    private val diagnosticLock = Any()
+    private val diagnosticEvents = mutableListOf<String>()
 
     private val calls = mutableListOf<Call>()
     private val callbacks = mutableMapOf<Call, Call.Callback>()
@@ -38,20 +44,18 @@ object CallSession {
     private var prefs: DialPrefs? = null
     /** The single Call instance currently associated with the recorder. */
     private var recordingCall: Call? = null
+    private var proximity: ProximityController? = null
 
-    // Runtime evidence for diagnostics (Instinct, seq 484): what the
-    // service and notification actually did, with no name or number.
-    private val diagnosticEvents = mutableListOf<String>()
-
-    @Synchronized
     fun logDiagnostic(event: String) {
-        diagnosticEvents.add(event)
-        while (diagnosticEvents.size > 12) diagnosticEvents.removeAt(0)
+        synchronized(diagnosticLock) {
+            diagnosticEvents.add(event)
+            while (diagnosticEvents.size > 12) diagnosticEvents.removeAt(0)
+        }
     }
 
-    @Synchronized
-    fun diagnosticEvents(): List<String> = diagnosticEvents.toList()
-    private var proximity: ProximityController? = null
+    fun diagnosticEvents(): List<String> = synchronized(diagnosticLock) {
+        diagnosticEvents.toList()
+    }
 
     /** The call the UI should show right now, or null when there is none. */
     val currentCall: Call?
@@ -99,100 +103,102 @@ object CallSession {
         audioState = null
     }
 
-    @Synchronized
     fun onCallAdded(call: Call) {
         logDiagnostic(
             "onCallAdded direction=" + call.details?.callDirection +
                 " state=" + call.state
         )
-        if (calls.contains(call)) {
-            notifyChangedLocked()
-            return
-        }
-        val callback = object : Call.Callback() {
-            override fun onStateChanged(c: Call, state: Int) {
-                synchronized(this@CallSession) {
-                    if (state == Call.STATE_DISCONNECTED) {
-                        proximity?.release(waitForNoProximity = true)
-                    }
-                    // Do not keep recording a held call when another call
-                    // becomes active. A recorder is intentionally tied to
-                    // one Telecom Call, not to the process as a whole.
-                    if (CallRecorder.isRecording &&
-                        recordingCall?.state != Call.STATE_ACTIVE
-                    ) {
-                        CallRecorder.stop()
-                        recordingCall = null
-                    }
-                    if (state == Call.STATE_ACTIVE &&
-                        prefs?.autoRecordCalls == true &&
-                        !CallRecorder.isRecording &&
-                        recordingCall == null
-                    ) {
-                        appContext?.let { ctx ->
-                            if (CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)) {
-                                recordingCall = c
+        val snapshot = synchronized(this) {
+            if (calls.contains(call)) {
+                return@synchronized snapshotLocked()
+            }
+            val callback = object : Call.Callback() {
+                override fun onStateChanged(c: Call, state: Int) {
+                    val stateSnapshot = synchronized(this@CallSession) {
+                        if (state == Call.STATE_DISCONNECTED) {
+                            proximity?.release(waitForNoProximity = true)
+                        }
+                        if (CallRecorder.isRecording &&
+                            recordingCall?.state != Call.STATE_ACTIVE
+                        ) {
+                            CallRecorder.stop()
+                            recordingCall = null
+                        }
+                        if (state == Call.STATE_ACTIVE &&
+                            prefs?.autoRecordCalls == true &&
+                            !CallRecorder.isRecording &&
+                            recordingCall == null
+                        ) {
+                            appContext?.let { ctx ->
+                                if (CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)) {
+                                    recordingCall = c
+                                }
                             }
                         }
+                        if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
+                            if (CallRecorder.isRecording) CallRecorder.stop()
+                            recordingCall = null
+                        }
+                        applyProximityLocked()
+                        snapshotLocked()
                     }
-                    if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
-                        if (CallRecorder.isRecording) CallRecorder.stop()
-                        recordingCall = null
-                    }
-                    applyProximityLocked()
-                    notifyChangedLocked()
+                    dispatchSnapshot(stateSnapshot)
+                }
+
+                override fun onDetailsChanged(c: Call, details: Call.Details) {
+                    val detailsSnapshot = synchronized(this@CallSession) { snapshotLocked() }
+                    dispatchSnapshot(detailsSnapshot)
                 }
             }
-
-            override fun onDetailsChanged(c: Call, details: Call.Details) {
-                synchronized(this@CallSession) { notifyChangedLocked() }
-            }
-        }
-        callbacks[call] = callback
-        call.registerCallback(callback)
-        calls.add(call)
-        // Telecom may deliver an already-active call after the service is
-        // rebound. In that case no state callback is guaranteed to arrive.
-        if (call.state == Call.STATE_ACTIVE &&
-            prefs?.autoRecordCalls == true &&
-            !CallRecorder.isRecording &&
-            recordingCall == null
-        ) {
-            appContext?.let { ctx ->
-                if (CallRecorder.start(ctx, call.details?.handle?.schemeSpecificPart)) {
-                    recordingCall = call
+            callbacks[call] = callback
+            call.registerCallback(callback)
+            calls.add(call)
+            if (call.state == Call.STATE_ACTIVE &&
+                prefs?.autoRecordCalls == true &&
+                !CallRecorder.isRecording &&
+                recordingCall == null
+            ) {
+                appContext?.let { ctx ->
+                    if (CallRecorder.start(ctx, call.details?.handle?.schemeSpecificPart)) {
+                        recordingCall = call
+                    }
                 }
             }
-        }
-        applyProximityLocked()
-        notifyChangedLocked()
-    }
-
-    @Synchronized
-    fun onCallRemoved(call: Call) {
-        callbacks.remove(call)?.let { call.unregisterCallback(it) }
-        calls.remove(call)
-        if (recordingCall === call) {
-            if (CallRecorder.isRecording) CallRecorder.stop()
-            recordingCall = null
-        }
-        if (calls.isEmpty()) {
-            proximity?.release(waitForNoProximity = true)
-            if (CallRecorder.isRecording) CallRecorder.stop()
-            recordingCall = null
-            CallRecorder.clearError()
-            audioState = null
-        } else {
             applyProximityLocked()
+            snapshotLocked()
         }
-        notifyChangedLocked()
+        dispatchSnapshot(snapshot)
     }
 
-    @Synchronized
+    fun onCallRemoved(call: Call) {
+        val snapshot = synchronized(this) {
+            callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
+            calls.remove(call)
+            if (recordingCall === call) {
+                if (CallRecorder.isRecording) CallRecorder.stop()
+                recordingCall = null
+            }
+            if (calls.isEmpty()) {
+                proximity?.release(waitForNoProximity = true)
+                if (CallRecorder.isRecording) CallRecorder.stop()
+                recordingCall = null
+                CallRecorder.clearError()
+                audioState = null
+            } else {
+                applyProximityLocked()
+            }
+            snapshotLocked()
+        }
+        dispatchSnapshot(snapshot)
+    }
+
     fun onAudioStateChanged(state: CallAudioState?) {
-        audioState = state
-        applyProximityLocked()
-        listener?.invoke()
+        val cb = synchronized(this) {
+            audioState = state
+            applyProximityLocked()
+            listener
+        }
+        cb?.invoke()
     }
 
     // -- Actions, all routed through Telecom; failures are silent no-ops
@@ -242,28 +248,35 @@ object CallSession {
         }
     }
 
-    @Synchronized
     fun toggleRecording(context: Context): Boolean {
-        bind(context)
-        if (CallRecorder.isRecording) {
-            CallRecorder.stop()
-            recordingCall = null
-            notifyChangedLocked()
-            return false
+        val result: Boolean
+        val snapshot: NotifySnapshot
+        synchronized(this) {
+            bind(context)
+            if (CallRecorder.isRecording) {
+                CallRecorder.stop()
+                recordingCall = null
+                result = false
+                snapshot = snapshotLocked()
+            } else {
+                val call = pickCurrentLocked()
+                if (call == null ||
+                    (call.state != Call.STATE_ACTIVE && call.state != Call.STATE_HOLDING)
+                ) {
+                    CallRecorder.clearError()
+                    result = false
+                    snapshot = snapshotLocked()
+                } else {
+                    val number = call.details?.handle?.schemeSpecificPart
+                    val started = CallRecorder.start(context, number)
+                    if (started) recordingCall = call
+                    result = started
+                    snapshot = snapshotLocked()
+                }
+            }
         }
-        val call = pickCurrentLocked()
-        if (call == null ||
-            (call.state != Call.STATE_ACTIVE && call.state != Call.STATE_HOLDING)
-        ) {
-            CallRecorder.clearError()
-            notifyChangedLocked()
-            return false
-        }
-        val number = call?.details?.handle?.schemeSpecificPart
-        val started = CallRecorder.start(context, number)
-        if (started) recordingCall = call
-        notifyChangedLocked()
-        return started
+        dispatchSnapshot(snapshot)
+        return result
     }
 
     fun setMuted(muted: Boolean) {
@@ -318,11 +331,19 @@ object CallSession {
         proximity?.applyForActiveCall(disableProximityScreenOff = !engage)
     }
 
-    private fun notifyChangedLocked() {
-        val ctx = appContext
-        if (ctx != null) {
-            CallNotification.update(ctx, pickCurrentLocked())
+    private data class NotifySnapshot(
+        val context: Context?,
+        val currentCall: Call?,
+        val listener: (() -> Unit)?
+    )
+
+    private fun snapshotLocked(): NotifySnapshot =
+        NotifySnapshot(appContext, pickCurrentLocked(), listener)
+
+    private fun dispatchSnapshot(snapshot: NotifySnapshot) {
+        snapshot.context?.let { ctx ->
+            CallNotification.update(ctx, snapshot.currentCall)
         }
-        listener?.invoke()
+        snapshot.listener?.invoke()
     }
 }

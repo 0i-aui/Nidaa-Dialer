@@ -160,7 +160,7 @@ object CallNotification {
             .setPublicVersion(publicVersion)
             .setOngoing(true)
             .setColorized(true)
-            .setColor(0xFF16A34A.toInt())
+            .setColor(context.getColor(R.color.call_green))
             .setOnlyAlertOnce(true)
 
         if (ringing) {

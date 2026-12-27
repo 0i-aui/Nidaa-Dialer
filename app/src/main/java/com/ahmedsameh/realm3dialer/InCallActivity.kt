@@ -4,11 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -17,55 +16,68 @@ import android.os.Looper
 import android.os.SystemClock
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 /**
- * In-call screen, One UI-spirited (seq 363/390): avatar/initial, name or
- * number, SIM in use, state and timer, a 2x3 control grid (mute, keypad,
- * speaker, record, hold, Bluetooth), swipe to answer/reject on incoming
- * calls with accessible buttons kept, and no answer button on outgoing calls.
- * Framework Views only, so it stays light on Realme 3 / API 29.
+ * Redesigned full-bleed in-call screen with ambient gradient backdrop,
+ * pulsing avatar halo, async lock-screen-safe contact lookup, 2×3
+ * circular icon-tile controls, 48dp keep-screen-on chip, haptic DTMF,
+ * and upgraded SwipeToAnswerView.
  */
 class InCallActivity : Activity() {
 
-    private lateinit var avatarBox: android.widget.FrameLayout
+    private lateinit var rootView: LinearLayout
+    private lateinit var recordingPill: LinearLayout
+    private lateinit var recordingStatusText: TextView
+    private lateinit var avatarHalo: View
+    private lateinit var avatarBox: FrameLayout
     private lateinit var avatarImage: ImageView
     private lateinit var avatarInitial: TextView
     private lateinit var callerText: TextView
     private lateinit var numberText: TextView
     private lateinit var stateText: TextView
+    private lateinit var simBadge: TextView
     private lateinit var durationText: TextView
-    private lateinit var recordingStatusText: TextView
+    private lateinit var secondCallPill: LinearLayout
     private lateinit var secondCallText: TextView
     private lateinit var swipeView: SwipeToAnswerView
-    private lateinit var answerButton: Button
-    private lateinit var endButton: Button
-    private lateinit var controlsRow: LinearLayout
+    private lateinit var answerButton: LinearLayout
+    private lateinit var endButton: LinearLayout
+    private lateinit var endButtonIcon: ImageView
+    private lateinit var endButtonLabel: TextView
+    private lateinit var controlsGrid: LinearLayout
     private lateinit var dtmfPanel: LinearLayout
-    private lateinit var muteButton: Button
-    private lateinit var speakerButton: Button
-    private lateinit var bluetoothButton: Button
-    private lateinit var holdButton: Button
-    private lateinit var keypadButton: Button
-    private lateinit var recordButton: Button
-    private lateinit var keepScreenChip: Button
+    private lateinit var keepScreenChip: LinearLayout
+    private lateinit var keepScreenLabel: TextView
+    private lateinit var keepScreenIcon: ImageView
+
+    private lateinit var muteTile: ControlTile
+    private lateinit var keypadTile: ControlTile
+    private lateinit var speakerTile: ControlTile
+    private lateinit var recordTile: ControlTile
+    private lateinit var holdTile: ControlTile
+    private lateinit var bluetoothTile: ControlTile
 
     private var dtmfVisible = false
-    private var lastStateText: String? = null
     private var dtmfWasVisible = false
+    private var lastStateText: String? = null
+    private var lastRingingBg: Boolean? = null
     private var identityNumber: String? = null
     private var identity: CallerIdentity = CallerIdentity(null, null)
     private var lastPhotoUri: Uri? = null
-    private var hasAttemptedPhoto = false
+    private var lookupGen = 0
 
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private val timerHandler = Handler(Looper.getMainLooper())
     private var dtmfStopRunnable: Runnable? = null
     private val timerRunnable = object : Runnable {
@@ -79,19 +91,16 @@ class InCallActivity : Activity() {
         runOnUiThread { refresh() }
     }
 
-    /**
-     * Identity follows lock transitions, not just refresh timing
-     * (Instinct, seq 436): screen-off hides and clears it immediately
-     * (even before the keyguard engages), unlock reveals it again.
-     */
     private var identityHiddenByScreenOff = false
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     identityHiddenByScreenOff = true
+                    lookupGen++
                     identity = CallerIdentity(null, null)
                     identityNumber = null
+                    lastPhotoUri = null
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     identityHiddenByScreenOff = false
@@ -101,8 +110,16 @@ class InCallActivity : Activity() {
         }
     }
 
+    private data class ControlTile(
+        val root: LinearLayout,
+        val circle: ImageButton,
+        val label: TextView,
+        val iconRes: Int
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiKit.enableEdgeToEdge(window)
         CallSession.bind(this)
         val ui = buildUi()
         setContentView(ui)
@@ -132,16 +149,27 @@ class InCallActivity : Activity() {
     }
 
     override fun onDestroy() {
-        try {
-            unregisterReceiver(lockReceiver)
-        } catch (_: RuntimeException) {
-        }
+        try { unregisterReceiver(lockReceiver) } catch (_: RuntimeException) {}
         timerHandler.removeCallbacks(timerRunnable)
+        dtmfStopRunnable?.let { timerHandler.removeCallbacks(it) }
+        if (::avatarHalo.isInitialized) UiMotion.stopPulse(avatarHalo)
         if (::avatarBox.isInitialized) UiMotion.stopPulse(avatarBox)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
         }
+        bgExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (dtmfVisible) {
+            dtmfVisible = false
+            refresh()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     // ------------------------------------------------------------------
@@ -149,276 +177,426 @@ class InCallActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
+        rootView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(color(R.color.surface))
-            setPadding(dp(18), dp(24), dp(18), dp(18))
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            background = ambientBackground(ringing = false)
         }
-
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(1, 0, 0.25f)
+        UiKit.applySystemBarPadding(
+            rootView,
+            applyTop = true,
+            applyBottom = true,
+            extraTopDp = 12,
+            extraBottomDp = 12
         )
-        avatarBox = android.widget.FrameLayout(this)
+
+        // Live recording pill (top)
+        recordingPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.call_red_container),
+                20f,
+                color(R.color.call_red),
+                1f
+            )
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            visibility = View.GONE
+        }
+        recordingStatusText = TextView(this).apply {
+            textSize = 13f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.call_red))
+        }
+        recordingPill.addView(recordingStatusText)
+        rootView.addView(
+            recordingPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        )
+
+        rootView.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.35f))
+
+        // Pulsing halo + circular avatar
+        val avatarStage = FrameLayout(this)
+        val haloSize = dp(140)
+        val avSize = dp(108)
+        avatarHalo = View(this).apply {
+            background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
+            alpha = 0.55f
+        }
+        avatarStage.addView(avatarHalo, FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER))
+
+        avatarBox = FrameLayout(this)
         avatarInitial = TextView(this).apply {
             textSize = 44f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
-            setTextColor(0xFFFFFFFF.toInt())
-            background = UiMotion.gradientBackground(
-                this@InCallActivity, color(R.color.primary_violet),
-                color(R.color.accent), 56
-            )
+            setTextColor(color(R.color.on_call_action))
+            background = UiKit.avatarGradient(this@InCallActivity, "متصل")
         }
         avatarImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             contentDescription = "صورة المتصل"
-            // Circular mask for the contact photo (seq 390/432).
-            background = rounded(color(R.color.surface_variant), 56)
+            background = UiKit.oval(this@InCallActivity, color(R.color.surface_variant))
             clipToOutline = true
         }
-        avatarBox.addView(
-            avatarInitial,
-            android.widget.FrameLayout.LayoutParams(dp(96), dp(96))
-        )
-        avatarBox.addView(
-            avatarImage,
-            android.widget.FrameLayout.LayoutParams(dp(96), dp(96))
-        )
-        root.addView(
-            avatarBox,
-            LinearLayout.LayoutParams(dp(96), dp(96)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
-        )
+        avatarBox.addView(avatarInitial, FrameLayout.LayoutParams(avSize, avSize))
+        avatarBox.addView(avatarImage, FrameLayout.LayoutParams(avSize, avSize))
+        avatarStage.addView(avatarBox, FrameLayout.LayoutParams(avSize, avSize, Gravity.CENTER))
+        rootView.addView(avatarStage, LinearLayout.LayoutParams(haloSize, haloSize))
 
         callerText = TextView(this).apply {
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 28f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             setTextColor(color(R.color.on_surface))
         }
-        root.addView(callerText, topMarginParams(20))
+        rootView.addView(callerText, topMarginParams(18))
 
         numberText = TextView(this).apply {
-            textSize = 16f
+            textSize = 15.5f
+            typeface = UiKit.numeric(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
             textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(color(R.color.on_surface_variant))
         }
-        root.addView(numberText, topMarginParams(4))
+        rootView.addView(numberText, topMarginParams(4))
 
         stateText = TextView(this).apply {
-            textSize = 17f
+            textSize = 15.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_surface_variant))
         }
-        root.addView(stateText, topMarginParams(10))
+        rootView.addView(stateText, topMarginParams(8))
+
+        simBadge = TextView(this).apply {
+            textSize = 12f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.accent))
+            background = UiKit.rounded(this@InCallActivity, color(R.color.accent_container), 12f)
+            setPadding(dp(12), dp(3), dp(12), dp(3))
+            visibility = View.GONE
+        }
+        rootView.addView(
+            simBadge,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
 
         durationText = TextView(this).apply {
-            textSize = 18f
+            textSize = 21f
+            typeface = UiKit.numeric(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_LTR
             textDirection = View.TEXT_DIRECTION_LTR
-            setTextColor(color(R.color.on_surface_variant))
+            setTextColor(color(R.color.on_surface))
             contentDescription = "مدة المكالمة"
         }
-        root.addView(durationText, topMarginParams(2))
+        rootView.addView(durationText, topMarginParams(8))
 
-        recordingStatusText = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(color(R.color.call_red))
-            visibility = View.GONE
-            setPadding(dp(12), dp(4), dp(12), dp(4))
-        }
-        root.addView(recordingStatusText, topMarginParams(6))
-
-        secondCallText = TextView(this).apply {
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(color(R.color.accent))
-            visibility = View.GONE
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { CallSession.swapCalls() }
-        }
-        root.addView(secondCallText, topMarginParams(8))
-
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(1, 0, 1f)
-        )
-
-        dtmfPanel = buildDtmfPanel()
-        dtmfPanel.visibility = View.GONE
-        root.addView(dtmfPanel)
-
-        keepScreenChip = Button(this).apply {
-            textSize = 13f
-            isAllCaps = false
-            includeFontPadding = false
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            UiMotion.pressFeedback(this)
-            setOnClickListener {
-                val prefs = CallSession.prefs(this@InCallActivity)
-                prefs.disableProximityScreenOff = !prefs.disableProximityScreenOff
-                CallSession.applyProximityForCurrentCall(this@InCallActivity)
-                refresh()
-            }
-        }
-        root.addView(
-            keepScreenChip,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(10)
-            }
-        )
-
-        controlsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        // Waiting / second call pill
+        secondCallPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
-        }
-        muteButton = controlButton("كتم") {
-            val muted = CallSession.audioState?.isMuted == true
-            CallSession.setMuted(!muted)
-        }
-        keypadButton = controlButton("لوحة الأرقام") {
-            dtmfVisible = !dtmfVisible
-            refresh()
-        }
-        speakerButton = controlButton("مكبر الصوت") {
-            val route = CallSession.audioState?.route
-            CallSession.setAudioRoute(
-                if (route == CallAudioState.ROUTE_SPEAKER) {
-                    CallAudioState.ROUTE_EARPIECE
-                } else {
-                    CallAudioState.ROUTE_SPEAKER
-                }
+            minimumHeight = dp(48)
+            background = UiKit.rippleRect(
+                this@InCallActivity,
+                color(R.color.accent_container),
+                24f,
+                color(R.color.accent_ripple)
             )
-        }
-        recordButton = controlButton("تسجيل") {
-            onRecordTapped()
-        }
-        bluetoothButton = controlButton("بلوتوث") {
-            val route = CallSession.audioState?.route
-            CallSession.setAudioRoute(
-                if (route == CallAudioState.ROUTE_BLUETOOTH) {
-                    CallAudioState.ROUTE_EARPIECE
-                } else {
-                    CallAudioState.ROUTE_BLUETOOTH
-                }
-            )
-        }
-        holdButton = controlButton("انتظار") {
-            CallSession.toggleHold()
-        }
-        fun addControlRow(buttons: List<Button>) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-                gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            visibility = View.GONE
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.swapCalls()
             }
-            buttons.forEach { button ->
-                row.addView(
-                    button,
-                    LinearLayout.LayoutParams(0, dp(54), 1f).apply {
-                        marginStart = dp(4)
-                        marginEnd = dp(4)
-                    }
-                )
-            }
-            controlsRow.addView(
-                row,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            )
         }
-        addControlRow(listOf(muteButton, keypadButton, speakerButton))
-        addControlRow(listOf(recordButton, holdButton, bluetoothButton))
-        root.addView(
-            controlsRow,
+        secondCallText = TextView(this).apply {
+            textSize = 13.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.accent))
+        }
+        secondCallPill.addView(secondCallText)
+        rootView.addView(
+            secondCallPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
+
+        rootView.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+
+        // DTMF keypad
+        dtmfPanel = buildDtmfPanel().apply { visibility = View.GONE }
+        rootView.addView(
+            dtmfPanel,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         )
 
+        // Keep-screen-on chip (48dp touch height)
+        keepScreenChip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            isClickable = true
+            isFocusable = true
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                val prefs = CallSession.prefs(this@InCallActivity)
+                prefs.disableProximityScreenOff = !prefs.disableProximityScreenOff
+                CallSession.applyProximityForCurrentCall(this@InCallActivity)
+                refresh()
+            }
+        }
+        keepScreenIcon = ImageView(this)
+        keepScreenChip.addView(
+            keepScreenIcon,
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
+        )
+        keepScreenLabel = TextView(this).apply {
+            textSize = 13f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+        }
+        keepScreenChip.addView(keepScreenLabel)
+        rootView.addView(
+            keepScreenChip,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { bottomMargin = dp(12) }
+        )
+
+        // 2x3 circular icon-tile control grid
+        controlsGrid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+        }
+        muteTile = buildControlTile("كتم", R.drawable.ic_mic_off) {
+            CallSession.setMuted(CallSession.audioState?.isMuted != true)
+        }
+        keypadTile = buildControlTile("لوحة", R.drawable.ic_tab_keypad) {
+            dtmfVisible = !dtmfVisible
+            refresh()
+        }
+        speakerTile = buildControlTile("مكبر", R.drawable.ic_speaker) {
+            val route = CallSession.audioState?.route
+            CallSession.setAudioRoute(
+                if (route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_EARPIECE
+                else CallAudioState.ROUTE_SPEAKER
+            )
+        }
+        recordTile = buildControlTile("تسجيل", R.drawable.ic_record) {
+            onRecordTapped()
+        }
+        holdTile = buildControlTile("انتظار", R.drawable.ic_pause) {
+            CallSession.toggleHold()
+        }
+        bluetoothTile = buildControlTile("بلوتوث", R.drawable.ic_bluetooth) {
+            val route = CallSession.audioState?.route
+            CallSession.setAudioRoute(
+                if (route == CallAudioState.ROUTE_BLUETOOTH) CallAudioState.ROUTE_EARPIECE
+                else CallAudioState.ROUTE_BLUETOOTH
+            )
+        }
+        fun addTileRow(tiles: List<ControlTile>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER
+            }
+            tiles.forEach { tile ->
+                row.addView(tile.root, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            controlsGrid.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            )
+        }
+        addTileRow(listOf(muteTile, keypadTile, speakerTile))
+        addTileRow(listOf(recordTile, holdTile, bluetoothTile))
+        rootView.addView(
+            controlsGrid,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        )
+
+        // Upgraded swipe-to-answer pill
         swipeView = SwipeToAnswerView(this).apply {
             onAnswer = { CallSession.answer() }
             onReject = { CallSession.rejectOrEnd() }
         }
-        root.addView(
+        rootView.addView(
             swipeView,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(76)
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(74)
             ).apply { bottomMargin = dp(14) }
         )
 
+        // Accessible Answer / Reject / End buttons
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
         }
-        answerButton = Button(this).apply {
-            text = "رد"
-            textSize = 18f
-            isAllCaps = false
-            typeface = Typeface.DEFAULT_BOLD
-            background = UiMotion.gradientBackground(
-                this@InCallActivity, color(R.color.call_green),
-                color(R.color.call_green_dark), 40
+        answerButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            elevation = dp(4).toFloat()
+            background = UiKit.gradientRippleRect(
+                this@InCallActivity,
+                color(R.color.call_green),
+                color(R.color.call_green_dark),
+                32f,
+                0x44FFFFFF
             )
-            setTextColor(color(R.color.on_call_action))
-            UiMotion.pressFeedback(this)
             contentDescription = "رد على المكالمة"
-            setOnClickListener { CallSession.answer() }
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.answer()
+            }
+            addView(
+                ImageView(this@InCallActivity).apply {
+                    setImageDrawable(
+                        UiKit.tintedIcon(this@InCallActivity, R.drawable.ic_phone, color(R.color.on_call_action), 22)
+                    )
+                },
+                LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) }
+            )
+            addView(TextView(this@InCallActivity).apply {
+                text = "رد"
+                textSize = 18f
+                typeface = UiKit.arabic(this@InCallActivity, bold = true)
+                setTextColor(color(R.color.on_call_action))
+            })
         }
         actionRow.addView(
             answerButton,
-            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
-                marginEnd = dp(8)
-            }
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginEnd = dp(8) }
         )
-        endButton = Button(this).apply {
+
+        endButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            elevation = dp(4).toFloat()
+            background = UiKit.gradientRippleRect(
+                this@InCallActivity,
+                color(R.color.call_red),
+                color(R.color.call_red_dark),
+                32f,
+                0x44FFFFFF
+            )
+            contentDescription = "إنهاء المكالمة"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.rejectOrEnd()
+            }
+        }
+        endButtonIcon = ImageView(this).apply {
+            setImageDrawable(
+                UiKit.tintedIcon(this@InCallActivity, R.drawable.ic_call_end, color(R.color.on_call_action), 22)
+            )
+        }
+        endButtonLabel = TextView(this).apply {
             text = "إنهاء"
             textSize = 18f
-            isAllCaps = false
-            typeface = Typeface.DEFAULT_BOLD
-            background = UiMotion.gradientBackground(
-                this@InCallActivity, color(R.color.call_red),
-                color(R.color.call_red_dark), 40
-            )
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
             setTextColor(color(R.color.on_call_action))
-            UiMotion.pressFeedback(this)
-            contentDescription = "إنهاء المكالمة"
-            setOnClickListener { CallSession.rejectOrEnd() }
         }
+        endButton.addView(endButtonIcon, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) })
+        endButton.addView(endButtonLabel)
         actionRow.addView(
             endButton,
-            LinearLayout.LayoutParams(0, dp(64), 1f).apply {
-                marginStart = dp(8)
-            }
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(8) }
         )
-        root.addView(actionRow)
-        return root
+        rootView.addView(actionRow)
+        return rootView
+    }
+
+    private fun buildControlTile(label: String, iconRes: Int, onClick: () -> Unit): ControlTile {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+        }
+        val circle = ImageButton(this).apply {
+            val size = dp(60)
+            minimumWidth = size
+            minimumHeight = size
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = label
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                onClick()
+            }
+        }
+        val labelView = TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = false)
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.on_surface_variant))
+        }
+        root.addView(circle, LinearLayout.LayoutParams(dp(60), dp(60)))
+        root.addView(
+            labelView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+        return ControlTile(root, circle, labelView, iconRes)
     }
 
     private fun buildDtmfPanel(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.surface_elevated),
+                24f,
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         listOf("123", "456", "789", "*0#").forEach { rowDigits ->
             val row = LinearLayout(this).apply {
@@ -426,32 +604,30 @@ class InCallActivity : Activity() {
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
             }
             rowDigits.forEach { digit ->
-                val key = Button(this).apply {
+                val key = TextView(this).apply {
                     text = digit.toString()
-                    textSize = 20f
-                    isAllCaps = false
-                    background = UiMotion.rippleBackground(
-                        this@InCallActivity, color(R.color.surface_variant), 28,
-                        color(R.color.accent_container)
+                    textSize = 22f
+                    typeface = UiKit.numeric(this@InCallActivity, bold = true)
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    background = UiKit.rippleRect(
+                        this@InCallActivity,
+                        color(R.color.surface_variant),
+                        22f,
+                        color(R.color.accent_ripple)
                     )
                     setTextColor(color(R.color.on_surface))
                     UiMotion.pressFeedback(this)
                     contentDescription = "رقم $digit"
                     setOnClickListener {
+                        UiKit.tapHaptic(it)
                         val call = CallSession.currentCall ?: return@setOnClickListener
-                        dtmfStopRunnable?.let { timerHandler.removeCallbacks(it) }
-                        try {
-                            call.stopDtmfTone()
-                        } catch (_: RuntimeException) {
-                        }
+                        dtmfStopRunnable?.let { r -> timerHandler.removeCallbacks(r) }
+                        runCatching { call.stopDtmfTone() }
                         try {
                             call.playDtmfTone(digit)
-                            val stopTask = Runnable {
-                                try {
-                                    call.stopDtmfTone()
-                                } catch (_: RuntimeException) {
-                                }
-                            }
+                            val stopTask = Runnable { runCatching { call.stopDtmfTone() } }
                             dtmfStopRunnable = stopTask
                             timerHandler.postDelayed(stopTask, 150L)
                         } catch (_: RuntimeException) {
@@ -460,7 +636,7 @@ class InCallActivity : Activity() {
                 }
                 row.addView(
                     key,
-                    LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    LinearLayout.LayoutParams(0, dp(52), 1f).apply {
                         marginStart = dp(4)
                         marginEnd = dp(4)
                         topMargin = dp(3)
@@ -473,23 +649,16 @@ class InCallActivity : Activity() {
         return panel
     }
 
-    private fun controlButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            textSize = 13f
-            isAllCaps = false
-            background = UiMotion.rippleBackground(
-                this@InCallActivity, color(R.color.surface_variant), 32,
-                color(R.color.accent_container)
-            )
-            setTextColor(color(R.color.on_surface))
-            UiMotion.pressFeedback(this)
-            contentDescription = label
-            setOnClickListener { onClick() }
-        }
+    private fun ambientBackground(ringing: Boolean): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(
+            color(if (ringing) R.color.incall_bg_ringing else R.color.incall_bg_top),
+            color(R.color.incall_bg_bottom)
+        )
+    )
 
     // ------------------------------------------------------------------
-    // State rendering
+    // State rendering (async lookup + lock-screen privacy strictly preserved)
     // ------------------------------------------------------------------
 
     private fun refresh() {
@@ -501,111 +670,96 @@ class InCallActivity : Activity() {
         }
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
-        // This activity shows over the lock screen (showWhenLocked), so
-        // while the keyguard is locked it must not reveal who is calling
-        // to whoever is holding the phone (Instinct review, seq 429):
-        // generic caller, no name/number/photo, and no contact lookup at
-        // all until unlock. The notification's publicVersion alone does
-        // not protect this activity sitting above it.
         val keyguardLocked = identityHiddenByScreenOff ||
-            getSystemService(KeyguardManager::class.java)
-                ?.isKeyguardLocked == true
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+        // Async lookup off the main thread, strictly skipped when locked
         if (!keyguardLocked && number != identityNumber) {
             identityNumber = number
-            identity = ContactLookup.lookup(this, number)
+            identity = CallerIdentity(null, null)
+            val gen = ++lookupGen
+            bgExecutor.execute {
+                val found = ContactLookup.lookup(this, number)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || gen != lookupGen) return@runOnUiThread
+                    val stillLocked = identityHiddenByScreenOff ||
+                        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+                    if (stillLocked) return@runOnUiThread
+                    identity = found
+                    refresh()
+                }
+            }
         }
+
         val displayName = if (keyguardLocked) {
             null
         } else {
-            identity.displayName
-                ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
+            identity.displayName ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
         }
+        val callerIsNumber = !keyguardLocked && displayName == null && number != null
         callerText.text = when {
             keyguardLocked -> "متصل"
             else -> displayName ?: number ?: "رقم مخفي أو غير معروف"
         }
-        // A bare number reads LTR even inside the RTL screen; a name or
-        // the generic lock-screen label reads RTL (seq 432).
-        val callerIsNumber = !keyguardLocked && displayName == null && number != null
+        callerText.typeface = if (callerIsNumber) UiKit.numeric(this, bold = true)
+        else UiKit.arabic(this, bold = true)
         callerText.layoutDirection =
-            if (callerIsNumber) View.LAYOUT_DIRECTION_LTR
-            else View.LAYOUT_DIRECTION_RTL
+            if (callerIsNumber) View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
         callerText.textDirection =
-            if (callerIsNumber) View.TEXT_DIRECTION_LTR
-            else View.TEXT_DIRECTION_RTL
-        numberText.text =
-            if (!keyguardLocked && displayName != null) number ?: "" else ""
-        numberText.visibility =
-            if (numberText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            if (callerIsNumber) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
 
+        numberText.text = if (!keyguardLocked && displayName != null) number.orEmpty() else ""
+        numberText.visibility = if (numberText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+
+        // Avatar & cached photo
         val photo = if (keyguardLocked) null else identity.photoUri
         if (photo != lastPhotoUri) {
             lastPhotoUri = photo
-            hasAttemptedPhoto = false
-            if (photo == null) {
-                avatarImage.setImageDrawable(null)
-            }
+            UiKit.loadPhoto(this, photo, avatarImage, avatarInitial)
         }
-        if (photo != null && !hasAttemptedPhoto) {
-            hasAttemptedPhoto = true
-            avatarImage.setImageURI(photo)
-        }
-        if (photo != null && avatarImage.drawable != null) {
-            avatarImage.visibility = View.VISIBLE
-            avatarInitial.visibility = View.GONE
-        } else {
+        if (keyguardLocked) {
             avatarImage.visibility = View.GONE
             avatarInitial.visibility = View.VISIBLE
-            avatarInitial.text = if (keyguardLocked) {
-                "؟"
-            } else {
-                val initial = displayName?.trim()?.take(1)?.uppercase()
-                // A bare number gets a neutral mark, not its first digit.
-                if (initial.isNullOrEmpty() || initial[0].isDigit()) "؟"
-                else initial
-            }
+            avatarInitial.background = UiKit.avatarGradient(this, "متصل")
+            avatarInitial.text = "؟"
+        } else {
+            val seed = displayName ?: number ?: "متصل"
+            avatarInitial.background = UiKit.avatarGradient(this, seed)
+            avatarInitial.text = UiKit.avatarInitial(displayName)
         }
 
-        val simLabel = if (keyguardLocked) {
-            null
-        } else {
-            TelecomHelper.accountLabel(this, details?.accountHandle)
-        }
+        // State + SIM badge
+        val simLabel = if (keyguardLocked) null else TelecomHelper.accountLabel(this, details?.accountHandle)
         val direction = when (details?.callDirection) {
             Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
             Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
             else -> "مكالمة"
         }
-        val newStateText = buildString {
-            append(direction)
-            append(" — ")
-            append(stateName(call.state))
-            if (simLabel != null) {
-                append(" • ")
-                append(simLabel)
-            }
-        }
+        val newStateText = "$direction • ${stateName(call.state)}"
         if (newStateText != lastStateText) {
             val first = lastStateText == null
             lastStateText = newStateText
-            if (first) {
-                stateText.text = newStateText
-            } else {
-                UiMotion.fadeSwap(stateText) { stateText.text = newStateText }
-            }
+            if (first) stateText.text = newStateText
+            else UiMotion.fadeSwap(stateText) { stateText.text = newStateText }
+        }
+        if (!simLabel.isNullOrBlank()) {
+            simBadge.text = simLabel
+            simBadge.visibility = View.VISIBLE
+        } else {
+            simBadge.visibility = View.GONE
         }
 
+        // Waiting / second call pill
         val others = CallSession.allCalls().filter { it !== call }
         if (others.isEmpty()) {
-            secondCallText.visibility = View.GONE
+            secondCallPill.visibility = View.GONE
         } else {
-            secondCallText.visibility = View.VISIBLE
+            secondCallPill.visibility = View.VISIBLE
             secondCallText.text = if (keyguardLocked) {
-                "مكالمة أخرى (${others.size})"
+                "مكالمة أخرى (${others.size}) • اضغط للتبديل"
             } else {
                 val summary = others.joinToString("، ") { other ->
-                    val otherNumber = other.details?.handle?.schemeSpecificPart
-                        ?: "رقم مخفي"
+                    val otherNumber = other.details?.handle?.schemeSpecificPart ?: "رقم مخفي"
                     "$otherNumber (${stateName(other.state)})"
                 }
                 "$summary • اضغط للتبديل"
@@ -613,93 +767,115 @@ class InCallActivity : Activity() {
         }
 
         val ringing = call.state == Call.STATE_RINGING
-        // Answer exists only while ringing — never on outgoing/active.
+        if (lastRingingBg != ringing) {
+            lastRingingBg = ringing
+            rootView.background = ambientBackground(ringing)
+        }
         answerButton.visibility = if (ringing) View.VISIBLE else View.GONE
         swipeView.visibility = if (ringing) View.VISIBLE else View.GONE
-        endButton.text = if (ringing) "رفض" else "إنهاء"
-        endButton.contentDescription =
-            if (ringing) "رفض المكالمة" else "إنهاء المكالمة"
+        endButtonLabel.text = if (ringing) "رفض" else "إنهاء"
+        endButton.contentDescription = if (ringing) "رفض المكالمة" else "إنهاء المكالمة"
+        val endParams = endButton.layoutParams as LinearLayout.LayoutParams
+        endParams.marginStart = if (ringing) dp(8) else 0
+        endButton.layoutParams = endParams
 
         val inCall = call.state == Call.STATE_ACTIVE ||
             call.state == Call.STATE_HOLDING ||
             call.state == Call.STATE_DIALING ||
             call.state == Call.STATE_CONNECTING
-        controlsRow.visibility = if (inCall) View.VISIBLE else View.GONE
-        dtmfPanel.visibility =
-            if (inCall && dtmfVisible) View.VISIBLE else View.GONE
+        controlsGrid.visibility = if (inCall) View.VISIBLE else View.GONE
+        dtmfPanel.visibility = if (inCall && dtmfVisible) View.VISIBLE else View.GONE
         if (dtmfPanel.visibility == View.VISIBLE && !dtmfWasVisible) {
             UiMotion.enterPanel(dtmfPanel, true)
         }
         dtmfWasVisible = dtmfPanel.visibility == View.VISIBLE
-        // Avatar breathes while ringing/dialing, settles once active
-        // (seq 487 motion pass).
+
         if (call.state == Call.STATE_RINGING ||
             call.state == Call.STATE_DIALING ||
             call.state == Call.STATE_CONNECTING
         ) {
+            avatarHalo.background = UiKit.oval(
+                this,
+                color(if (ringing) R.color.call_green_container else R.color.accent_container)
+            )
+            UiMotion.startPulse(avatarHalo)
             UiMotion.startPulse(avatarBox)
         } else {
+            UiMotion.stopPulse(avatarHalo)
             UiMotion.stopPulse(avatarBox)
         }
 
         val audio = CallSession.audioState
-        setToggle(muteButton, audio?.isMuted == true, "كتم")
-        setToggle(
-            speakerButton,
-            audio?.route == CallAudioState.ROUTE_SPEAKER,
-            "مكبر الصوت"
-        )
-        val bluetoothSupported = audio?.supportedRouteMask
-            ?.and(CallAudioState.ROUTE_BLUETOOTH) != 0
-        bluetoothButton.visibility =
-            if (bluetoothSupported) View.VISIBLE else View.GONE
-        setToggle(
-            bluetoothButton,
-            audio?.route == CallAudioState.ROUTE_BLUETOOTH,
-            "بلوتوث"
-        )
-        val canHold = try {
-            details?.can(Call.Details.CAPABILITY_HOLD) == true
-        } catch (_: RuntimeException) {
-            false
-        }
-        holdButton.visibility = if (canHold) View.VISIBLE else View.GONE
-        holdButton.text =
-            if (call.state == Call.STATE_HOLDING) "استئناف" else "انتظار"
-        setToggle(keypadButton, dtmfVisible, "لوحة الأرقام")
+        styleTile(muteTile, audio?.isMuted == true, "كتم")
+        styleTile(speakerTile, audio?.route == CallAudioState.ROUTE_SPEAKER, "مكبر")
+        styleTile(keypadTile, dtmfVisible, "لوحة")
+
+        val btSupported = audio?.supportedRouteMask?.and(CallAudioState.ROUTE_BLUETOOTH) != 0
+        bluetoothTile.root.visibility = if (btSupported) View.VISIBLE else View.INVISIBLE
+        styleTile(bluetoothTile, audio?.route == CallAudioState.ROUTE_BLUETOOTH, "بلوتوث")
+
+        val canHold = runCatching { details?.can(Call.Details.CAPABILITY_HOLD) == true }.getOrDefault(false)
+        holdTile.root.visibility = if (canHold) View.VISIBLE else View.INVISIBLE
+        holdTile.label.text = if (call.state == Call.STATE_HOLDING) "استئناف" else "انتظار"
+        styleTile(holdTile, call.state == Call.STATE_HOLDING, holdTile.label.text.toString())
 
         val canRecord = call.state == Call.STATE_ACTIVE || call.state == Call.STATE_HOLDING
-        recordButton.isEnabled = canRecord
-        recordButton.alpha = if (canRecord) 1f else 0.45f
+        recordTile.circle.isEnabled = canRecord
+        recordTile.root.alpha = if (canRecord) 1f else 0.42f
         val recording = CallRecorder.isRecording
-        recordButton.text = if (recording) "إيقاف التسجيل" else "تسجيل"
-        setToggle(recordButton, recording, "تسجيل المكالمة")
-        if (recording) {
-            recordButton.setTextColor(color(R.color.call_red))
-        } else {
-            recordButton.setTextColor(color(R.color.on_surface))
-        }
+        recordTile.label.text = if (recording) "إيقاف" else "تسجيل"
+        styleTile(
+            recordTile,
+            recording,
+            if (recording) "إيقاف التسجيل" else "تسجيل المكالمة",
+            activeBg = color(R.color.call_red),
+            activeTint = color(R.color.on_call_action)
+        )
 
         val keepScreenOn = CallSession.prefs(this).disableProximityScreenOff
         keepScreenChip.visibility = if (inCall) View.VISIBLE else View.GONE
-        keepScreenChip.text = if (keepScreenOn) {
-            "الشاشة تفضل شغالة: مفعّل"
-        } else {
-            "حساس القرب: مفعّل"
-        }
-        keepScreenChip.background = UiMotion.rippleBackground(
+        keepScreenLabel.text = if (keepScreenOn) "الشاشة مضاءة" else "حساس القرب مفعّل"
+        val chipTint = color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
+        keepScreenLabel.setTextColor(chipTint)
+        keepScreenIcon.setImageDrawable(UiKit.tintedIcon(this, R.drawable.ic_screen_on, chipTint, 18))
+        keepScreenChip.background = UiKit.rippleRect(
             this,
-            color(if (keepScreenOn) R.color.accent_container else R.color.surface_variant),
-            18,
-            color(R.color.accent_container)
+            color(if (keepScreenOn) R.color.accent_container else R.color.incall_tile),
+            24f,
+            color(R.color.accent_ripple),
+            color(if (keepScreenOn) R.color.accent else R.color.stroke_subtle),
+            1f
         )
-        keepScreenChip.setTextColor(
-            color(if (keepScreenOn) R.color.accent else R.color.on_surface_variant)
-        )
-        keepScreenChip.contentDescription = keepScreenChip.text
+        keepScreenChip.contentDescription = keepScreenLabel.text
 
         applyKeepScreenOn()
         updateDuration(call)
+    }
+
+    private fun styleTile(
+        tile: ControlTile,
+        active: Boolean,
+        label: String,
+        activeBg: Int = color(R.color.incall_tile_active),
+        activeTint: Int = color(R.color.on_call_action)
+    ) {
+        val bg = if (active) activeBg else color(R.color.incall_tile)
+        val tint = if (active) activeTint else color(R.color.on_surface)
+        val stroke = if (active) null else color(R.color.stroke_subtle)
+        tile.circle.background = UiKit.rippleOval(
+            this,
+            bg,
+            if (active) 0x44FFFFFF else color(R.color.accent_ripple),
+            stroke,
+            1f
+        )
+        tile.circle.elevation = dp(if (active) 4 else 1).toFloat()
+        tile.circle.setImageDrawable(UiKit.tintedIcon(this, tile.iconRes, tint, 24))
+        tile.circle.contentDescription = label + if (active) "، مفعّل" else "، غير مفعّل"
+        tile.label.typeface = UiKit.arabic(this, bold = active)
+        tile.label.setTextColor(
+            if (active) activeBg else color(R.color.on_surface_variant)
+        )
     }
 
     private fun onRecordTapped() {
@@ -709,10 +885,7 @@ class InCallActivity : Activity() {
             return
         }
         if (!CallRecorder.hasPermission(this)) {
-            requestPermissions(
-                arrayOf(Manifest.permission.RECORD_AUDIO),
-                REQUEST_RECORD_AUDIO
-            )
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
             return
         }
         CallSession.toggleRecording(this)
@@ -728,9 +901,7 @@ class InCallActivity : Activity() {
         if (requestCode == REQUEST_RECORD_AUDIO) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
                 val call = CallSession.currentCall
-                if (call?.state == Call.STATE_ACTIVE ||
-                    call?.state == Call.STATE_HOLDING
-                ) {
+                if (call?.state == Call.STATE_ACTIVE || call?.state == Call.STATE_HOLDING) {
                     CallSession.toggleRecording(this)
                 }
             }
@@ -738,19 +909,6 @@ class InCallActivity : Activity() {
         }
     }
 
-    private fun setToggle(button: Button, active: Boolean, label: String) {
-        button.background = UiMotion.rippleBackground(
-            this,
-            color(if (active) R.color.accent_container else R.color.surface_variant),
-            32,
-            color(R.color.accent_container)
-        )
-        button.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        button.contentDescription =
-            label + if (active) "، مفعّل" else "، غير مفعّل"
-    }
-
-    /** FLAG_KEEP_SCREEN_ON only while this UI shows and the user opted in. */
     private fun applyKeepScreenOn() {
         if (CallSession.prefs(this).disableProximityScreenOff) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -766,23 +924,22 @@ class InCallActivity : Activity() {
 
     private fun updateDuration(call: Call) {
         if (!::durationText.isInitialized) return
-        if (::recordingStatusText.isInitialized) {
+        if (::recordingPill.isInitialized) {
             if (CallRecorder.isRecording) {
                 val recTime = CallDuration.format(CallRecorder.elapsedMillis())
-                val src = CallRecorder.activeSourceLabel?.let { " ($it)" } ?: ""
-                recordingStatusText.text = "● جاري التسجيل • $recTime$src"
+                val src = CallRecorder.activeSourceLabel?.let { " • $it" } ?: ""
+                recordingStatusText.text = "● جاري التسجيل  $recTime$src"
                 recordingStatusText.setTextColor(color(R.color.call_red))
-                recordingStatusText.visibility = View.VISIBLE
+                recordingPill.visibility = View.VISIBLE
             } else if (!CallRecorder.lastError.isNullOrEmpty()) {
                 recordingStatusText.text = CallRecorder.lastError
                 recordingStatusText.setTextColor(color(R.color.on_surface_variant))
-                recordingStatusText.visibility = View.VISIBLE
+                recordingPill.visibility = View.VISIBLE
             } else {
-                recordingStatusText.visibility = View.GONE
+                recordingPill.visibility = View.GONE
             }
         }
         val connectTime = call.details?.connectTimeMillis ?: 0L
-        // Timer appears only once connected (Cue spec, seq 390).
         if (connectTime <= 0L || call.state == Call.STATE_RINGING) {
             durationText.text = ""
             return
@@ -795,139 +952,29 @@ class InCallActivity : Activity() {
         durationText.text = CallDuration.format(elapsed)
     }
 
-    private companion object {
-        const val REQUEST_RECORD_AUDIO = 4301
-    }
-
     private fun stateName(state: Int): String = when (state) {
         Call.STATE_NEW -> "جديدة"
-        Call.STATE_RINGING -> "ترن"
-        Call.STATE_DIALING -> "جارٍ الاتصال"
+        Call.STATE_RINGING -> "مكالمة واردة…"
+        Call.STATE_DIALING -> "جارٍ الاتصال…"
         Call.STATE_ACTIVE -> "نشطة"
         Call.STATE_HOLDING -> "في الانتظار"
         Call.STATE_DISCONNECTING -> "جارٍ الإنهاء"
         Call.STATE_DISCONNECTED -> "انتهت"
-        Call.STATE_CONNECTING -> "جارٍ التوصيل"
+        Call.STATE_CONNECTING -> "جارٍ التوصيل…"
         Call.STATE_SELECT_PHONE_ACCOUNT -> "اختيار الشريحة"
         else -> "حالة $state"
     }
 
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
-
+    private fun dp(value: Int): Int = UiKit.dp(this, value)
     private fun color(resId: Int): Int = getColor(resId)
-
-    private fun rounded(fill: Int, radiusDp: Int): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setColor(fill)
-        }
 
     private fun topMarginParams(marginDp: Int): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(marginDp) }
-}
 
-/**
- * Swipe to answer / reject for incoming calls: drag the knob right to
- * answer, left to reject (One UI spirit). The plain رد/رفض buttons stay
- * on screen for TalkBack and switch access; this is an addition, never
- * the only path.
- */
-class SwipeToAnswerView(context: Context) : View(context) {
-
-    var onAnswer: (() -> Unit)? = null
-    var onReject: (() -> Unit)? = null
-
-    private var dragX = 0f
-    private var downX = 0f
-    private var dragging = false
-
-    // Theme colors, not fixed hex, so light/dark both read correctly.
-    private val trackPaint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        color = context.getColor(R.color.surface_variant)
+    private companion object {
+        const val REQUEST_RECORD_AUDIO = 4301
     }
-    private val knobPaint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        color = context.getColor(R.color.call_green)
-    }
-    private val rejectPaint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        color = context.getColor(R.color.call_red)
-    }
-    private val textPaint = android.graphics.Paint().apply {
-        isAntiAlias = true
-        color = context.getColor(R.color.on_surface_variant)
-        textAlign = android.graphics.Paint.Align.CENTER
-    }
-
-    init {
-        contentDescription = "اسحب يمينًا للرد أو يسارًا للرفض"
-        isClickable = true
-    }
-
-    override fun onDraw(canvas: android.graphics.Canvas) {
-        super.onDraw(canvas)
-        val radius = height / 2f
-        canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(),
-            radius, radius, trackPaint)
-        textPaint.textSize = height * 0.28f
-        val baseline = height / 2f -
-            (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText("رفض ⟵", width * 0.20f, baseline, textPaint)
-        canvas.drawText("⟶ رد", width * 0.80f, baseline, textPaint)
-        val knobRadius = radius - dp(6)
-        val centerX = (width / 2f + dragX)
-            .coerceIn(knobRadius + dp(6), width - knobRadius - dp(6))
-        val paint = when {
-            dragX < -width * 0.18f -> rejectPaint
-            else -> knobPaint
-        }
-        canvas.drawCircle(centerX, height / 2f, knobRadius, paint)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                dragging = true
-                parent?.requestDisallowInterceptTouchEvent(true)
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (dragging) {
-                    dragX = event.x - downX
-                    invalidate()
-                }
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val threshold = width * 0.32f
-                when {
-                    dragX > threshold -> onAnswer?.invoke()
-                    dragX < -threshold -> onReject?.invoke()
-                }
-                dragX = 0f
-                dragging = false
-                invalidate()
-                if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    performClick()
-                }
-                return true
-            }
-        }
-        return super.onTouchEvent(event)
-    }
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
-
-    private fun dp(value: Int): Float =
-        value * resources.displayMetrics.density
 }

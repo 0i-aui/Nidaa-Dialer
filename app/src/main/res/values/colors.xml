@@ -1,18 +1,51 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#1B6AC9</color>
-    <color name="call_green">#16A34A</color>
-    <color name="call_red">#DC2626</color>
-    <color name="call_green_dark">#15803D</color>
-    <color name="call_red_dark">#B91C1C</color>
-    <color name="primary_violet">#6D28D9</color>
-    <!-- Semantic surface colors, One UI-spirited; night variants in
-         values-night so the app follows the system theme. -->
-    <color name="surface">#FFFFFF</color>
-    <color name="surface_variant">#F1F2F6</color>
-    <color name="on_surface">#14161A</color>
-    <color name="on_surface_variant">#5A5E66</color>
-    <color name="accent">#1B6AC9</color>
-    <color name="accent_container">#DCEBFB</color>
+    <!-- Adaptive launcher icon background -->
+    <color name="ic_launcher_background">#0F62FE</color>
+
+    <!-- Action semantics -->
+    <color name="call_green">#10B981</color>
+    <color name="call_green_dark">#059669</color>
+    <color name="call_green_container">#D1FAE5</color>
+    <color name="call_red">#EF4444</color>
+    <color name="call_red_dark">#DC2626</color>
+    <color name="call_red_container">#FEE2E2</color>
+    <color name="warning_amber">#D97706</color>
+    <color name="warning_container">#FEF3C7</color>
+    <color name="primary_violet">#4F46E5</color>
     <color name="on_call_action">#FFFFFF</color>
+
+    <!-- Light mode semantic surfaces (airy porcelain + crisp elevated white cards) -->
+    <color name="surface">#F4F7FB</color>
+    <color name="surface_elevated">#FFFFFF</color>
+    <color name="surface_variant">#EBF0F7</color>
+    <color name="surface_nav">#FFFFFF</color>
+    <color name="stroke_subtle">#E0E7F1</color>
+    <color name="on_surface">#0F172A</color>
+    <color name="on_surface_variant">#5B6578</color>
+    <color name="accent">#0F62FE</color>
+    <color name="accent_container">#E5EEFF</color>
+    <color name="accent_ripple">#330F62FE</color>
+    <color name="neutral_ripple">#1F0F172A</color>
+    <color name="incall_bg_top">#EEF4FF</color>
+    <color name="incall_bg_bottom">#F8FAFC</color>
+    <color name="incall_bg_ringing">#ECFDF5</color>
+    <color name="incall_tile">#FFFFFF</color>
+    <color name="incall_tile_active">#0F62FE</color>
+    <color name="snackbar_bg">#111827</color>
+    <color name="snackbar_text">#FFFFFF</color>
+
+    <!-- Avatar palette (light-rich harmonious pairs) -->
+    <color name="avatar_1_start">#2563EB</color>
+    <color name="avatar_1_end">#1D4ED8</color>
+    <color name="avatar_2_start">#0D9488</color>
+    <color name="avatar_2_end">#0F766E</color>
+    <color name="avatar_3_start">#6366F1</color>
+    <color name="avatar_3_end">#4338CA</color>
+    <color name="avatar_4_start">#EA580C</color>
+    <color name="avatar_4_end">#C2410C</color>
+    <color name="avatar_5_start">#9333EA</color>
+    <color name="avatar_5_end">#7E22CE</color>
+    <color name="avatar_6_start">#0284C7</color>
+    <color name="avatar_6_end">#0369A1</color>
 </resources>

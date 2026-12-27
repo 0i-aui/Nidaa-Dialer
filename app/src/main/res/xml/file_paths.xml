@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path
+        name="external_music_recordings"
+        path="Music/Recordings/" />
+    <external-files-path
         name="external_recordings"
         path="Recordings/" />
     <files-path

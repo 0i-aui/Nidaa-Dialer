@@ -104,19 +104,19 @@ object CallRecorder {
                     } else {
                         outputFile = File(recordingsDir(context), name)
                     }
-                val candidate = createRecorder(source, outputFile, descriptor)
-                if (candidate != null) {
-                    recorder = candidate
-                    activeFile = outputFile
-                    activeUri = outputUri
-                    activeDescriptor = descriptor
-                    recordingContext = context.applicationContext
-                    isRecording = true
-                    startElapsedMillis = SystemClock.elapsedRealtime()
-                    activeSourceLabel = label
-                    CallSession.logDiagnostic("recorder started source=$source")
-                    return true
-                }
+                    val candidate = createRecorder(source, outputFile, descriptor)
+                    if (candidate != null) {
+                        recorder = candidate
+                        activeFile = outputFile
+                        activeUri = outputUri
+                        activeDescriptor = descriptor
+                        recordingContext = context.applicationContext
+                        isRecording = true
+                        startElapsedMillis = SystemClock.elapsedRealtime()
+                        activeSourceLabel = label
+                        CallSession.logDiagnostic("recorder started source=$source")
+                        return true
+                    }
                     descriptor?.close()
                     outputFile?.takeIf { it.exists() }?.delete()
                     outputUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
@@ -184,6 +184,9 @@ object CallRecorder {
             }
         }
         descriptor?.close()
+        if (file != null && file.exists() && file.length() == 0L) {
+            file.delete()
+        }
         restoreAudioMode()
         recordingContext = null
         if (stopFailed && uri != null) {
