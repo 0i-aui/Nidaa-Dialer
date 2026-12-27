@@ -48,15 +48,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ./gradlew assembleDebug --no-daemon
 
-      # Signed build only on push to main or the reviewed dialer branch
-      # (Instinct, seq 532), the only step that receives the Secrets.
-      # Any other feat/** branch compiles and tests secret-free.
-      - name: Build signed debug APK
+      # Keep verification independent from release-signing secrets. A stale or
+      # mismatched keystore must not hide compile or test results.
+      - name: Build debug APK (unsigned verification)
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
-        env:
-          DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
-          DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
-          DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
         run: ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK
@@ -66,4 +61,3 @@ jobs:
           name: dialer-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
