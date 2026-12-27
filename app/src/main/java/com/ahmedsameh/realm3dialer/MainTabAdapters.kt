@@ -28,7 +28,8 @@ data class RecentRow(
 data class ContactRow(
     val name: String,
     val number: String,
-    val photoUri: Uri?
+    val photoUri: Uri?,
+    val isFavorite: Boolean = false
 )
 
 /**
@@ -327,6 +328,9 @@ class ContactAdapter(
 
     private var rows: List<ContactRow> = emptyList()
     private val callGreenColor = context.getColor(R.color.call_green)
+    private val warningAmberColor = context.getColor(R.color.warning_amber)
+    private val starIcon: Drawable? =
+        UiKit.tintedIcon(context, R.drawable.ic_star, warningAmberColor, 15)
     private val arabicBold = UiKit.arabic(context, bold = true)
     private val numericRegular = UiKit.numeric(context, bold = false)
 
@@ -347,6 +351,7 @@ class ContactAdapter(
         val photo: ImageView,
         val avatar: TextView,
         val name: TextView,
+        val starBadge: ImageView,
         val number: TextView,
         val quickCall: ImageButton
     )
@@ -402,6 +407,11 @@ class ContactAdapter(
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
+            val nameRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             val name = TextView(context).apply {
                 textSize = 16f
                 typeface = arabicBold
@@ -411,6 +421,19 @@ class ContactAdapter(
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 setTextColor(context.getColor(R.color.on_surface))
             }
+            val starBadge = ImageView(context).apply {
+                setImageDrawable(starIcon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                visibility = View.GONE
+                contentDescription = "مفضلة"
+            }
+            nameRow.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            nameRow.addView(
+                starBadge,
+                LinearLayout.LayoutParams(UiKit.dp(context, 15), UiKit.dp(context, 15)).apply {
+                    marginStart = UiKit.dp(context, 5)
+                }
+            )
             val number = TextView(context).apply {
                 textSize = 13f
                 typeface = numericRegular
@@ -421,7 +444,7 @@ class ContactAdapter(
                 textDirection = View.TEXT_DIRECTION_LTR
                 setTextColor(context.getColor(R.color.on_surface_variant))
             }
-            texts.addView(name)
+            texts.addView(nameRow)
             texts.addView(number)
             cardView.addView(
                 texts,
@@ -462,7 +485,7 @@ class ContactAdapter(
                     )
                 )
             }
-            holder = Holder(cardView, photo, avatar, name, number, quickCall)
+            holder = Holder(cardView, photo, avatar, name, starBadge, number, quickCall)
             wrapper.tag = holder
         }
 
@@ -471,6 +494,7 @@ class ContactAdapter(
         UiKit.loadPhoto(context, row.photoUri, holder.photo, holder.avatar)
         holder.photo.contentDescription = "صورة ${row.name}"
         holder.name.text = row.name
+        holder.starBadge.visibility = if (row.isFavorite) View.VISIBLE else View.GONE
         holder.number.text = row.number
 
         val sanitized = NumberSanitizer.sanitize(row.number)

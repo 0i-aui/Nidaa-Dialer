@@ -29,9 +29,12 @@
     <color name="accent_ripple">#2E0D5BD9</color>
     <color name="neutral_ripple">#1C0B1B33</color>
     <color name="incall_bg_top">#E6F0FF</color>
+    <color name="incall_bg_dialing">#DCEBFF</color>
     <color name="incall_bg_bottom">#F7FAFE</color>
-    <color name="incall_bg_ringing">#E4FAF2</color>
-    <color name="incall_tile">#FFFFFF</color>
+    <color name="incall_bg_ringing">#D9F7EC</color>
+    <color name="incall_dock_bg">#F2FFFFFF</color>
+    <color name="incall_dock_stroke">#DCE4F0</color>
+    <color name="incall_tile">#F1F5FB</color>
     <color name="incall_tile_active">#0D5BD9</color>
     <color name="snackbar_bg">#0D2845</color>
     <color name="snackbar_text">#FFFFFF</color>

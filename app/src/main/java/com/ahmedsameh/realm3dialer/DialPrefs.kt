@@ -15,9 +15,7 @@ class DialPrefs(context: Context) {
      */
     var disableProximityScreenOff: Boolean
         get() = prefs.getBoolean(KEY_DISABLE_PROXIMITY, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_DISABLE_PROXIMITY, value).apply()
-        }
+        set(value) { prefs.edit().putBoolean(KEY_DISABLE_PROXIMITY, value).apply() }
 
     /**
      * Last SIM / call-capable account the user picked on the dialpad.
@@ -25,9 +23,7 @@ class DialPrefs(context: Context) {
      */
     var selectedSimKey: String?
         get() = prefs.getString(KEY_SELECTED_SIM, null)
-        set(value) {
-            prefs.edit().putString(KEY_SELECTED_SIM, value).apply()
-        }
+        set(value) { prefs.edit().putString(KEY_SELECTED_SIM, value).apply() }
 
     /**
      * When true, recording starts automatically once a call becomes active
@@ -36,21 +32,12 @@ class DialPrefs(context: Context) {
      */
     var autoRecordCalls: Boolean
         get() = prefs.getBoolean(KEY_AUTO_RECORD, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AUTO_RECORD, value).apply()
-        }
+        set(value) { prefs.edit().putBoolean(KEY_AUTO_RECORD, value).apply() }
 
-    /**
-     * Preferred call recording engine/source profile:
-     * AUTO, MR_VOICE_CALL_AMR, MR_VOICE_CALL_AAC, PCM_VOICE_CALL,
-     * PCM_DUAL_MIX, PCM_UNPROCESSED, PCM_VOICE_RECOGNITION, PCM_CAMCORDER,
-     * MR_VOICE_RECOGNITION, MR_MIC.
-     */
+    /** Preferred call recording engine/source profile. */
     var recordingSourceMode: String
         get() = prefs.getString(KEY_RECORDING_SOURCE_MODE, "AUTO") ?: "AUTO"
-        set(value) {
-            prefs.edit().putString(KEY_RECORDING_SOURCE_MODE, value).apply()
-        }
+        set(value) { prefs.edit().putString(KEY_RECORDING_SOURCE_MODE, value).apply() }
 
     /**
      * When true and recording uses an acoustic/microphone source (not direct
@@ -59,9 +46,7 @@ class DialPrefs(context: Context) {
      */
     var speakerAssistOnRecord: Boolean
         get() = prefs.getBoolean(KEY_SPEAKER_ASSIST, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_SPEAKER_ASSIST, value).apply()
-        }
+        set(value) { prefs.edit().putBoolean(KEY_SPEAKER_ASSIST, value).apply() }
 
     /**
      * When true alongside [speakerAssistOnRecord], raises STREAM_VOICE_CALL
@@ -70,9 +55,81 @@ class DialPrefs(context: Context) {
      */
     var boostSpeakerVolumeOnRecord: Boolean
         get() = prefs.getBoolean(KEY_BOOST_SPEAKER_VOL, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_BOOST_SPEAKER_VOL, value).apply()
+        set(value) { prefs.edit().putBoolean(KEY_BOOST_SPEAKER_VOL, value).apply() }
+
+    /**
+     * Cube ACR Helper-style App Connector mode: uses the optional Accessibility
+     * service as a lightweight call/VoIP state bridge and unlocks smart silent-line
+     * fallback during active calls. Off by default until the user opts in.
+     */
+    var cubeHelperModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CUBE_HELPER_MODE, false)
+        set(value) { prefs.edit().putBoolean(KEY_CUBE_HELPER_MODE, value).apply() }
+
+    /**
+     * When Cube ACR-style helper mode is enabled and direct VOICE_CALL delivers
+     * zero signal after 3.5 seconds, automatically restart on PCM VOICE_RECOGNITION + AGC.
+     */
+    var cubeAutoSwitchOnSilence: Boolean
+        get() = prefs.getBoolean(KEY_CUBE_AUTO_FALLBACK, true)
+        set(value) { prefs.edit().putBoolean(KEY_CUBE_AUTO_FALLBACK, value).apply() }
+
+    /** Offline Egyptian Arabic caller name announcement via TextToSpeech. */
+    var announceCallerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ANNOUNCE_ENABLED, false)
+        set(value) { prefs.edit().putBoolean(KEY_ANNOUNCE_ENABLED, value).apply() }
+
+    var announceCallerUnknown: Boolean
+        get() = prefs.getBoolean(KEY_ANNOUNCE_UNKNOWN, true)
+        set(value) { prefs.edit().putBoolean(KEY_ANNOUNCE_UNKNOWN, value).apply() }
+
+    var announceRespectSilent: Boolean
+        get() = prefs.getBoolean(KEY_ANNOUNCE_RESPECT_SILENT, true)
+        set(value) { prefs.edit().putBoolean(KEY_ANNOUNCE_RESPECT_SILENT, value).apply() }
+
+    var announceHideOnLockScreen: Boolean
+        get() = prefs.getBoolean(KEY_ANNOUNCE_HIDE_LOCKED, true)
+        set(value) { prefs.edit().putBoolean(KEY_ANNOUNCE_HIDE_LOCKED, value).apply() }
+
+    var announceRepeatCount: Int
+        get() = prefs.getInt(KEY_ANNOUNCE_REPEAT, 2).coerceIn(1, 3)
+        set(value) { prefs.edit().putInt(KEY_ANNOUNCE_REPEAT, value.coerceIn(1, 3)).apply() }
+
+    /** Favorite numbers saved locally by normalized digit string. */
+    var favoriteNumbers: Set<String>
+        get() = prefs.getStringSet(KEY_FAVORITES, emptySet())?.toSet() ?: emptySet()
+        set(value) { prefs.edit().putStringSet(KEY_FAVORITES, value).apply() }
+
+    fun toggleFavorite(number: String): Boolean {
+        val norm = T9Search.normalizeDigits(number)
+        if (norm.isEmpty()) return false
+        val current = favoriteNumbers.toMutableSet()
+        val added = if (current.contains(norm)) {
+            current.remove(norm)
+            false
+        } else {
+            current.add(norm)
+            true
         }
+        favoriteNumbers = current
+        return added
+    }
+
+    fun isFavorite(number: String): Boolean {
+        val norm = T9Search.normalizeDigits(number)
+        return norm.isNotEmpty() && favoriteNumbers.contains(norm)
+    }
+
+    /** Speed-dial slot ('1'..'9') mapped to a raw dialable phone number. */
+    fun getSpeedDial(digit: Char): String? =
+        prefs.getString("speed_dial_$digit", null)?.takeIf { it.isNotBlank() }
+
+    fun setSpeedDial(digit: Char, number: String?) {
+        prefs.edit().apply {
+            if (number.isNullOrBlank()) remove("speed_dial_$digit")
+            else putString("speed_dial_$digit", number)
+        }.apply()
+    }
 
     /** Persisted Storage Access Framework tree URI for recordings, or null for app storage. */
     var recordingsTreeUri: String?
@@ -92,6 +149,14 @@ class DialPrefs(context: Context) {
         const val KEY_RECORDING_SOURCE_MODE = "recording_source_mode"
         const val KEY_SPEAKER_ASSIST = "speaker_assist_on_record"
         const val KEY_BOOST_SPEAKER_VOL = "boost_speaker_volume_on_record"
+        const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
+        const val KEY_CUBE_AUTO_FALLBACK = "cube_auto_switch_on_silence"
+        const val KEY_ANNOUNCE_ENABLED = "announce_caller_enabled"
+        const val KEY_ANNOUNCE_UNKNOWN = "announce_caller_unknown"
+        const val KEY_ANNOUNCE_RESPECT_SILENT = "announce_respect_silent"
+        const val KEY_ANNOUNCE_HIDE_LOCKED = "announce_hide_on_lock"
+        const val KEY_ANNOUNCE_REPEAT = "announce_repeat_count"
+        const val KEY_FAVORITES = "favorite_numbers"
         const val KEY_RECORDINGS_TREE_URI = "recordings_tree_uri"
     }
 }

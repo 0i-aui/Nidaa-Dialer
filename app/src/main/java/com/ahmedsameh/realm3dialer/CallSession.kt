@@ -45,6 +45,8 @@ object CallSession {
     private var previousRouteBeforeSpeakerAssist: Int? = null
     private var previousVoiceCallVolume: Int? = null
     private var proximity: ProximityController? = null
+    private var announcedCall: Call? = null
+    private var cubeFallbackDoneForCall: Call? = null
 
     fun logDiagnostic(event: String) {
         synchronized(diagnosticLock) {
@@ -98,6 +100,9 @@ object CallSession {
         }
         callbacks.clear()
         calls.clear()
+        announcedCall = null
+        cubeFallbackDoneForCall = null
+        CallerAnnouncer.stop()
         proximity?.release(waitForNoProximity = true)
         audioState = null
     }
@@ -116,6 +121,15 @@ object CallSession {
                     val stateSnapshot = synchronized(this@CallSession) {
                         if (state == Call.STATE_DISCONNECTED) {
                             proximity?.release(waitForNoProximity = true)
+                            if (announcedCall === c) {
+                                announcedCall = null
+                                CallerAnnouncer.stop()
+                            }
+                        } else if (state == Call.STATE_ACTIVE || state == Call.STATE_HOLDING) {
+                            if (announcedCall === c) {
+                                announcedCall = null
+                                CallerAnnouncer.stop()
+                            }
                         }
                         // Pause/resume recording smoothly across hold transitions instead of aborting.
                         if (CallRecorder.isRecording && recordingCall === c) {
@@ -152,6 +166,15 @@ object CallSession {
             callbacks[call] = callback
             call.registerCallback(callback)
             calls.add(call)
+            if (call.state == Call.STATE_RINGING && announcedCall !== call) {
+                announcedCall = call
+                val ctx = appContext
+                if (ctx != null) {
+                    val number = call.details?.handle?.schemeSpecificPart
+                    val hint = call.details?.callerDisplayName
+                    CallerAnnouncer.announceIncoming(ctx, number, hint)
+                }
+            }
             if (call.state == Call.STATE_ACTIVE &&
                 prefs?.autoRecordCalls == true &&
                 !CallRecorder.isRecording &&
@@ -173,6 +196,13 @@ object CallSession {
             calls.remove(call)
             if (recordingCall === call) {
                 stopRecordingAndRestoreRouteLocked()
+            }
+            if (announcedCall === call) {
+                announcedCall = null
+                CallerAnnouncer.stop()
+            }
+            if (cubeFallbackDoneForCall === call) {
+                cubeFallbackDoneForCall = null
             }
             if (calls.isEmpty()) {
                 proximity?.release(waitForNoProximity = true)
@@ -200,6 +230,7 @@ object CallSession {
     //    because the next state callback redraws the truth. -------------
 
     fun answer(call: Call? = currentCall) {
+        CallerAnnouncer.stop()
         try {
             call?.answer(VideoProfile.STATE_AUDIO_ONLY)
         } catch (_: RuntimeException) {
@@ -208,6 +239,7 @@ object CallSession {
 
     /** Reject a ringing call, disconnect anything else. */
     fun rejectOrEnd(call: Call? = currentCall) {
+        CallerAnnouncer.stop()
         try {
             if (call?.state == Call.STATE_RINGING) {
                 call.reject(false, null)
@@ -216,6 +248,20 @@ object CallSession {
             }
         } catch (_: RuntimeException) {
         }
+    }
+
+    /** Silences the incoming ringer & stops caller-name speech without rejecting the call. */
+    fun silenceRinger(context: Context): Boolean {
+        CallerAnnouncer.stop()
+        return runCatching {
+            val tm = context.getSystemService(android.telecom.TelecomManager::class.java)
+            if (tm != null) {
+                tm.silenceRinger()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
     }
 
     fun toggleHold(call: Call? = currentCall) {
@@ -311,9 +357,46 @@ object CallSession {
         runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, oldVol, 0) }
     }
 
-    private fun startRecordingWithAssistLocked(context: Context, call: Call): Boolean {
+    /**
+     * Cube ACR Helper-style smart fallback: if direct VOICE_CALL capture runs
+     * silently (peak=0) for >3.5s during an active call, automatically restart
+     * on low-AEC PCM VOICE_RECOGNITION + AGC (+ optional speaker assist).
+     */
+    fun tryCubeHelperFallbackOnSilence(context: Context): Boolean {
+        val snapshot: NotifySnapshot
+        val switched: Boolean
+        synchronized(this) {
+            bind(context)
+            val p = prefs ?: return false
+            if (!p.cubeHelperModeEnabled || !p.cubeAutoSwitchOnSilence) return false
+            val call = recordingCall ?: return false
+            if (cubeFallbackDoneForCall === call) return false
+            if (!CallRecorder.isRecording || CallRecorder.isPaused) return false
+            if (!CallRecorder.isDirectCallSource || CallRecorder.peakAmplitude > 0) return false
+            if (CallRecorder.elapsedMillis() < 3_500L) return false
+
+            cubeFallbackDoneForCall = call
+            logDiagnostic("cube helper: silent VOICE_CALL detected -> switching to PCM_VOICE_RECOGNITION+AGC")
+            CallRecorder.stop()
+            CallRecorder.clearError()
+            switched = startRecordingWithAssistLocked(
+                context,
+                call,
+                overrideMode = CallRecorder.SourceMode.PCM_VOICE_RECOGNITION
+            )
+            snapshot = snapshotLocked()
+        }
+        if (switched) dispatchSnapshot(snapshot)
+        return switched
+    }
+
+    private fun startRecordingWithAssistLocked(
+        context: Context,
+        call: Call,
+        overrideMode: CallRecorder.SourceMode? = null
+    ): Boolean {
         val number = call.details?.handle?.schemeSpecificPart
-        val started = CallRecorder.start(context, number)
+        val started = CallRecorder.start(context, number, overrideMode)
         if (!started) return false
         recordingCall = call
         if (call.state == Call.STATE_HOLDING) {

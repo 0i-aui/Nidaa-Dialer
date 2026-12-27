@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">نداء</string>
     <string name="incall_service_label">خدمة مكالمات نداء</string>
-    <string name="recorder_helper_label">مساعد توافق التسجيل (اختياري)</string>
-    <string name="recorder_helper_description">مكوّن توافق اختياري لا يقرأ الشاشة أو جهات الاتصال ولا يضمن تسجيل طرفَي المكالمة. التسجيل يبدأ فقط من زر ظاهر داخل المكالمة وبعد موافقة الأطراف.</string>
+    <string name="recorder_helper_label">مساعد تسجيل نداء (App Connector)</string>
+    <string name="recorder_helper_description">بديل خفيف بأسلوب Cube ACR Helper لتعزيز توافق التسجيل على Android 10 / Realme UI 1.0 ورصد بداية/نهاية المكالمات وتطبيقات الاتصال الاختيارية (واتساب/تيليجرام/فايبر). لا يقرأ نصوص الشاشة أو كلمات السر أو الرسائل، ويعمل محليًا بدون إنترنت.</string>
 </resources>

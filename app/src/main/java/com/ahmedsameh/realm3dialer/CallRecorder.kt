@@ -313,7 +313,7 @@ object CallRecorder {
     }
 
     @Synchronized
-    fun start(context: Context, number: String?): Boolean {
+    fun start(context: Context, number: String?, overrideMode: SourceMode? = null): Boolean {
         if (isRecording) return true
         lastError = null
         if (!hasPermission(context)) {
@@ -322,7 +322,7 @@ object CallRecorder {
         }
 
         val prefs = DialPrefs(context)
-        val mode = SourceMode.fromKey(prefs.recordingSourceMode)
+        val mode = overrideMode ?: SourceMode.fromKey(prefs.recordingSourceMode)
         val now = System.currentTimeMillis()
         val customUri = selectedFolderUri(context)
         val candidates = candidatesFor(mode)

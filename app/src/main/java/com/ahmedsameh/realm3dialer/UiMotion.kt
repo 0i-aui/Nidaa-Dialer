@@ -99,28 +99,73 @@ object UiMotion {
     }
 
     /** Gentle breathing scale + alpha pulse for ringing halo / recording indicator. */
-    fun startPulse(view: View, maxScale: Float = 1.12f, minAlpha: Float = 0.28f, maxAlpha: Float = 0.72f) {
+    fun startPulse(
+        view: View,
+        maxScale: Float = 1.12f,
+        minAlpha: Float = 0.28f,
+        maxAlpha: Float = 0.72f,
+        durationMs: Long = 950L,
+        startDelayMs: Long = 0L
+    ) {
         if (!animationsEnabled(view.context)) return
         if (view.getTag(PULSE_TAG) is AnimatorSet) return
-        val sx = ObjectAnimator.ofFloat(view, View.SCALE_X, 0.96f, maxScale).apply {
-            duration = 950L
+        val sx = ObjectAnimator.ofFloat(view, View.SCALE_X, 0.94f, maxScale).apply {
+            duration = durationMs
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             interpolator = DecelerateInterpolator()
         }
-        val sy = ObjectAnimator.ofFloat(view, View.SCALE_Y, 0.96f, maxScale).apply {
-            duration = 950L
+        val sy = ObjectAnimator.ofFloat(view, View.SCALE_Y, 0.94f, maxScale).apply {
+            duration = durationMs
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             interpolator = DecelerateInterpolator()
         }
         val al = ObjectAnimator.ofFloat(view, View.ALPHA, maxAlpha, minAlpha).apply {
-            duration = 950L
+            duration = durationMs
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
             interpolator = DecelerateInterpolator()
         }
         val set = AnimatorSet().apply {
+            startDelay = startDelayMs
+            playTogether(sx, sy, al)
+        }
+        view.setTag(PULSE_TAG, set)
+        set.start()
+    }
+
+    /** Outward concentric ripple wave (used for incoming ringing / outgoing dialing halos). */
+    fun startRippleRing(
+        view: View,
+        startScale: Float = 0.78f,
+        endScale: Float = 1.24f,
+        peakAlpha: Float = 0.55f,
+        durationMs: Long = 1600L,
+        startDelayMs: Long = 0L
+    ) {
+        if (!animationsEnabled(view.context)) return
+        if (view.getTag(PULSE_TAG) is AnimatorSet) return
+        val sx = ObjectAnimator.ofFloat(view, View.SCALE_X, startScale, endScale).apply {
+            duration = durationMs
+            repeatMode = ValueAnimator.RESTART
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator(1.3f)
+        }
+        val sy = ObjectAnimator.ofFloat(view, View.SCALE_Y, startScale, endScale).apply {
+            duration = durationMs
+            repeatMode = ValueAnimator.RESTART
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator(1.3f)
+        }
+        val al = ObjectAnimator.ofFloat(view, View.ALPHA, peakAlpha, 0f).apply {
+            duration = durationMs
+            repeatMode = ValueAnimator.RESTART
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = DecelerateInterpolator(1.1f)
+        }
+        val set = AnimatorSet().apply {
+            startDelay = startDelayMs
             playTogether(sx, sy, al)
         }
         view.setTag(PULSE_TAG, set)

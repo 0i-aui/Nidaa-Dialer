@@ -8,40 +8,81 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Optional compatibility helper for Android 10 / Realme UI 1.0 call recording.
+ * Cube ACR Helper-style App Connector for Android 10 / Realme UI 1.0.
  *
- * Never inspects window text, contacts, or call content.
- * Tracks [isConnected] separately from [isEnabled] because Realme UI 1.0's
- * aggressive Phone Manager can silently kill a bound service while Settings
- * still shows it as toggled ON.
+ * Strictly preserves privacy:
+ * - android:canRetrieveWindowContent="false" (never reads messages, screen text, or contacts).
+ * - Only inspects window package name on TYPE_WINDOW_STATE_CHANGED when the user
+ *   opts into Cube Helper Mode, solely to recognize call/VoIP state transitions.
+ * - Tracks [isConnected] separately from [isEnabled] because Realme UI 1.0's
+ *   Phone Manager can silently kill a bound service while Settings still shows it ON.
  */
 class RecorderAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         isConnected = true
-        CallSession.logDiagnostic("accessibility helper connected")
+        CallSession.logDiagnostic("app connector connected (cubeHelper=${DialPrefs(this).cubeHelperModeEnabled})")
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (!DialPrefs(this).cubeHelperModeEnabled) return
+        val pkg = event.packageName?.toString() ?: return
+        val cls = event.className?.toString().orEmpty()
+
+        val label = VOIP_PACKAGES[pkg]
+        if (label != null) {
+            val looksLikeCall = cls.contains("Voip", ignoreCase = true) ||
+                cls.contains("Call", ignoreCase = true) ||
+                cls.contains("Rtc", ignoreCase = true)
+            if (looksLikeCall) {
+                activeVoipApp = label
+                activeVoipTimestamp = System.currentTimeMillis()
+                CallSession.logDiagnostic("app connector detected VoIP call window: $label")
+            }
+        } else if (pkg == packageName || pkg == "com.android.launcher" || pkg.contains("launcher")) {
+            // Clear stale VoIP marker when returning to launcher or our dialer
+            if (System.currentTimeMillis() - activeVoipTimestamp > 15_000L) {
+                activeVoipApp = null
+            }
+        }
+    }
 
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
         isConnected = false
-        CallSession.logDiagnostic("accessibility helper unbound")
+        activeVoipApp = null
+        CallSession.logDiagnostic("app connector unbound")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         isConnected = false
+        activeVoipApp = null
         super.onDestroy()
     }
 
     companion object {
+        private val VOIP_PACKAGES = mapOf(
+            "com.whatsapp" to "واتساب",
+            "com.whatsapp.w4b" to "واتساب بيزنس",
+            "org.telegram.messenger" to "تيليجرام",
+            "com.viber.voip" to "فايبر",
+            "com.facebook.orca" to "ماسنجر"
+        )
+
         @Volatile
         var isConnected: Boolean = false
             private set
+
+        @Volatile
+        var activeVoipApp: String? = null
+            private set
+
+        @Volatile
+        private var activeVoipTimestamp: Long = 0L
 
         fun isEnabled(context: Context): Boolean {
             val expected = ComponentName(
