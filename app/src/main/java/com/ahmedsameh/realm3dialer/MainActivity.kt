@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var diagnosticsText: TextView
     private lateinit var proximitySwitch: Switch
     private lateinit var autoRecordSwitch: Switch
+    private lateinit var recordingFolderButton: Button
     private lateinit var recordingsHeader: TextView
     private lateinit var recordingsContainer: LinearLayout
 
@@ -167,6 +168,9 @@ class MainActivity : Activity() {
         if (::autoRecordSwitch.isInitialized) {
             autoRecordSwitch.isChecked =
                 prefs.autoRecordCalls && CallRecorder.hasPermission(this)
+        }
+        if (::recordingFolderButton.isInitialized) {
+            recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
         }
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
@@ -721,6 +725,21 @@ class MainActivity : Activity() {
             setTextColor(color(R.color.on_surface_variant))
             setPadding(0, dp(4), 0, 0)
         })
+        recordingFolderButton = actionButton("مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}") {
+            startActivityForResult(
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                },
+                REQUEST_RECORDINGS_FOLDER
+            )
+        }
+        recorderCard.addView(recordingFolderButton)
+        recorderCard.addView(actionButton("استخدام مجلد التطبيق الافتراضي") {
+            prefs.recordingsTreeUri = null
+            recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
+            refreshRecordings()
+        })
         column.addView(recorderCard)
 
         val recordingsCard = card()
@@ -794,7 +813,7 @@ class MainActivity : Activity() {
             row.addView(titleView)
             row.addView(metaView)
 
-            val cacheKey = "${rec.file.absolutePath}|${rec.lastModifiedMillis}|${rec.sizeBytes}"
+            val cacheKey = "${rec.key}|${rec.lastModifiedMillis}|${rec.sizeBytes}"
             val cached = recordingMetaCache[cacheKey]
             if (cached != null) {
                 val (contactName, durationMs) = cached
@@ -809,7 +828,7 @@ class MainActivity : Activity() {
             } else {
                 recordingExecutor.execute {
                     val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
-                    val durationMs = CallRecorder.readDurationMillis(rec.file)
+                    val durationMs = CallRecorder.readDurationMillis(this, rec)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         recordingMetaCache[cacheKey] = contactName to durationMs
@@ -829,7 +848,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
-            val isPlaying = playingPath == rec.file.absolutePath
+            val isPlaying = playingPath == rec.key
             val playBtn = Button(this).apply {
                 text = if (isPlaying) "إيقاف" else "تشغيل"
                 textSize = 14f
@@ -840,9 +859,9 @@ class MainActivity : Activity() {
                 )
                 setTextColor(color(R.color.on_surface))
                 UiMotion.pressFeedback(this)
-                setOnClickListener { togglePlayback(rec.file.absolutePath) }
+                setOnClickListener { togglePlayback(rec) }
             }
-            recordingPlayButtons[rec.file.absolutePath] = playBtn
+            recordingPlayButtons[rec.key] = playBtn
             if (isPlaying) {
                 activePlayButton = playBtn
                 uiHandler.removeCallbacks(playbackTicker)
@@ -900,10 +919,8 @@ class MainActivity : Activity() {
 
     private fun shareRecording(rec: CallRecorder.RecordingFile) {
         try {
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                this,
-                "$packageName.fileprovider",
-                rec.file
+            val uri = rec.uri ?: androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", rec.file!!
             )
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "audio/mp4"
@@ -916,7 +933,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun togglePlayback(path: String) {
+    private fun togglePlayback(recording: CallRecorder.RecordingFile) {
+        val path = recording.key
         if (playingPath == path) {
             stopPlayback()
             return
@@ -930,7 +948,8 @@ class MainActivity : Activity() {
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                setDataSource(path)
+                if (recording.uri != null) setDataSource(this@MainActivity, recording.uri)
+                else setDataSource(recording.file!!.absolutePath)
                 prepare()
                 setOnCompletionListener { stopPlayback() }
                 start()
@@ -970,8 +989,9 @@ class MainActivity : Activity() {
             .setTitle("حذف التسجيل")
             .setMessage("هل تريد حذف ${rec.name}؟")
             .setPositiveButton("حذف") { _, _ ->
-                if (playingPath == rec.file.absolutePath) stopPlayback()
-                rec.file.delete()
+                if (playingPath == rec.key) stopPlayback()
+                if (rec.uri != null) contentResolver.delete(rec.uri, null, null)
+                else rec.file?.delete()
                 refreshRecordings()
             }
             .setNegativeButton("إلغاء", null)
@@ -1889,6 +1909,25 @@ class MainActivity : Activity() {
     @Deprecated("Legacy result API is used deliberately with framework Activities")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_RECORDINGS_FOLDER && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                    prefs.recordingsTreeUri = uri.toString()
+                    if (::recordingFolderButton.isInitialized) {
+                        recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
+                    }
+                    refreshRecordings()
+                } catch (_: SecurityException) {
+                    Toast.makeText(this, "تعذّر حفظ صلاحية المجلد المحدد.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_ROLE || requestCode == REQUEST_ROLE_FALLBACK) {
             messageStatus.text = if (TelecomHelper.isDefaultDialer(this)) {
                 "تم تعيين التطبيق كتطبيق اتصال افتراضي ✅"
@@ -2096,5 +2135,6 @@ class MainActivity : Activity() {
         const val REQUEST_CALL_LOG = 4204
         const val REQUEST_CONTACTS = 4205
         const val REQUEST_RECORD_AUDIO = 4206
+        const val REQUEST_RECORDINGS_FOLDER = 4207
     }
 }

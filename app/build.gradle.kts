@@ -19,8 +19,8 @@ android {
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 11
-        versionName = "0.5.0"
+        versionCode = 13
+        versionName = "0.7.0"
     }
 
     // Dedicated signing key, rotated once after the first key and its
@@ -106,5 +106,6 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation("junit:junit:4.13.2")
 }

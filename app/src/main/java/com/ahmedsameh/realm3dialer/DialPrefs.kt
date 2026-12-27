@@ -44,10 +44,21 @@ class DialPrefs(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_RECORD, value).apply()
         }
 
+    /** Persisted Storage Access Framework tree URI for recordings, or null for app storage. */
+    var recordingsTreeUri: String?
+        get() = prefs.getString(KEY_RECORDINGS_TREE_URI, null)
+        set(value) {
+            prefs.edit().apply {
+                if (value == null) remove(KEY_RECORDINGS_TREE_URI)
+                else putString(KEY_RECORDINGS_TREE_URI, value)
+            }.apply()
+        }
+
     private companion object {
         const val PREFS_NAME = "dialer_prefs"
         const val KEY_DISABLE_PROXIMITY = "disable_proximity_screen_off"
         const val KEY_SELECTED_SIM = "selected_sim_key"
         const val KEY_AUTO_RECORD = "auto_record_calls"
+        const val KEY_RECORDINGS_TREE_URI = "recordings_tree_uri"
     }
 }
