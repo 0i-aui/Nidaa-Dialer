@@ -95,6 +95,12 @@ android {
             )
         }
     }
+    lint {
+        // targetSdk 29 is pinned on purpose for the Realme 3 / Android 10
+        // target; do not fail release builds on the Play expiry warning.
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
