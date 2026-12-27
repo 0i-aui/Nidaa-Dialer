@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">متصل</string>
+    <string name="incall_service_label">خدمة مكالمات متصل</string>
+</resources>

@@ -1,0 +1,69 @@
+name: Android
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only everywhere (Instinct, seq 519). Pull-request runs get no
+# Secrets and no write token. The neutral-subject signing-key rotation
+# is complete (Pachat seq 522, 529, 548-552), so the former rotate job is
+# removed; no job needs write access.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Accept Android SDK licenses and install packages
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      # No Secrets in this step: PR and push alike compile and test
+      # with Gradle's unsigned/debug fallback signing.
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build debug APK (unsigned check)
+        if: github.event_name == 'pull_request'
+        run: ./gradlew assembleDebug --no-daemon
+
+      # Signed build only on push to main or the reviewed dialer branch
+      # (Instinct, seq 532), the only step that receives the Secrets.
+      # Any other feat/** branch compiles and tests secret-free.
+      - name: Build signed debug APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
+        env:
+          DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
+          DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
+          DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload debug APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/dialer-mvp-v1')
+        uses: actions/upload-artifact@v4
+        with:
+          name: dialer-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+

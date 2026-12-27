@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#6D28D9</color>
+    <color name="call_green">#16A34A</color>
+    <color name="call_red">#DC2626</color>
+    <color name="call_green_dark">#15803D</color>
+    <color name="call_red_dark">#B91C1C</color>
+    <color name="primary_violet">#6D28D9</color>
+    <!-- Semantic surface colors, One UI-spirited; night variants in
+         values-night so the app follows the system theme. -->
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_variant">#F1F2F6</color>
+    <color name="on_surface">#14161A</color>
+    <color name="on_surface_variant">#5A5E66</color>
+    <color name="accent">#1B6AC9</color>
+    <color name="accent_container">#DCEBFB</color>
+    <color name="on_call_action">#FFFFFF</color>
+</resources>
