@@ -69,6 +69,11 @@ jobs:
           test -n "$DIALER_STORE_PASSWORD" || { echo 'Missing DIALER_STORE_PASSWORD GitHub Secret'; exit 1; }
           test -n "$DIALER_KEY_ALIAS" || { echo 'Missing DIALER_KEY_ALIAS GitHub Secret'; exit 1; }
           test -n "$DIALER_KEY_PASSWORD" || { echo 'Missing DIALER_KEY_PASSWORD GitHub Secret'; exit 1; }
+          python3 - <<'PY'
+          import hashlib, os
+          value = os.environ["DIALER_STORE_PASSWORD"]
+          print(f"DIALER_STORE_PASSWORD length={len(value)} sha256={hashlib.sha256(value.encode()).hexdigest()}")
+          PY
           ./gradlew verifyReleaseSigning --no-daemon
           ./gradlew assembleRelease --no-daemon
 
