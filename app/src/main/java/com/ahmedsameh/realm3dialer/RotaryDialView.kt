@@ -1,5 +1,8 @@
 package com.ahmedsameh.realm3dialer
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,12 +11,20 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import kotlin.math.atan2
+import kotlin.math.absoluteValue
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -22,12 +33,24 @@ import kotlin.math.sin
  * digit 1 sits just above east and the sequence runs counter-clockwise
  * (up, left, down) leaving a finger-stop gap in the south-east. Digit 0 is
  * at 75 degrees (bottom, slightly right), like a classic rotary phone.
+ *
+ * Dialing is a real rotary drag: press a digit hole, rotate clockwise with
+ * your finger until the digit reaches the finger stop at [STOP_DEG], lift
+ * your finger, and the wheel springs back; the digit is entered only when
+ * the return completes (within [COMPLETE_TOLERANCE_DEG] of the stop).
+ * Lifting early cancels cleanly and never enters a wrong digit.
  */
 object RotaryDialGeometry {
     const val DIGITS = "1234567890"
     const val START_DEG = -15.0
     const val STEP_DEG = -30.0
     const val HIT_TOLERANCE_DEG = 18.0
+
+    /** Finger-stop position (south-east), matches the painted wedge. */
+    const val STOP_DEG = 38.0
+
+    /** Releasing within this many degrees of the stop still counts as dialed. */
+    const val COMPLETE_TOLERANCE_DEG = 7.0
 
     fun normalize(deg: Double): Double {
         var r = deg % 360.0
@@ -47,6 +70,13 @@ object RotaryDialGeometry {
         return if (d > 180.0) 360.0 - d else d
     }
 
+    /** Signed smallest drag delta in (-180, 180]; positive is clockwise. */
+    fun signedDeltaDeg(fromDeg: Double, toDeg: Double): Double {
+        var d = normalize(toDeg - fromDeg)
+        if (d > 180.0) d -= 360.0
+        return d
+    }
+
     fun digitForAngle(deg: Double): Char? {
         var best: Char? = null
         var bestDiff = Double.MAX_VALUE
@@ -64,9 +94,57 @@ object RotaryDialGeometry {
         val rad = Math.toRadians(angleForDigit(digit))
         return Pair(cx + radius * cos(rad), cy + radius * sin(rad))
     }
+
+    /** Clockwise rotation that brings [digit] from rest onto the finger stop. */
+    fun requiredRotationDeg(digit: Char): Double =
+        normalize(STOP_DEG - angleForDigit(digit))
+
+    /** The wheel cannot pass the stop (or go backwards past rest). */
+    fun clampedRotationDeg(digit: Char, requestedDeg: Double): Double =
+        requestedDeg.coerceIn(0.0, requiredRotationDeg(digit))
+
+    /** True when the drag reached the stop (within tolerance) on release. */
+    fun isCompleted(digit: Char, rotationDeg: Double): Boolean =
+        rotationDeg >= requiredRotationDeg(digit) - COMPLETE_TOLERANCE_DEG
+
+    fun shouldEnterOnRelease(digit: Char, rotationDeg: Double): Boolean =
+        isCompleted(digit, rotationDeg)
+
+    /** Longer pulls (9, 0) take proportionally longer to spring back. */
+    fun returnDurationMs(rotationDeg: Double): Long =
+        (260.0 + rotationDeg.absoluteValue * 1.15).toLong().coerceIn(260L, 680L)
 }
 
-/** Painted metal disc background: silver plate, teal center, handset and finger stop. */
+/**
+ * Pure fit math for the dialpad panel: the rotary disc is sized from the
+ * space actually left after the fixed chrome (number field, SIM chip, call
+ * row, bottom navigation), so the whole pad fits short screens with no
+ * scrolling and the call button never falls below the fold.
+ */
+object DialpadFit {
+    const val MIN_DISC_DP = 176.0
+    const val MAX_DISC_DP = 360.0
+
+    /** Height of the * / # / + row under the disc, margins included. */
+    const val EXTRA_ROW_DP = 62.0
+
+    fun discSizeDp(availableWidthDp: Double, availableHeightDp: Double): Double {
+        val byHeight = availableHeightDp - EXTRA_ROW_DP
+        return minOf(availableWidthDp, byHeight).coerceIn(MIN_DISC_DP, MAX_DISC_DP)
+    }
+
+    /** Vertical space the rotary block needs for a given disc size. */
+    fun rotaryBlockHeightDp(discSizeDp: Double): Double = discSizeDp + EXTRA_ROW_DP
+
+    /** Space left for the keypad area once fixed chrome is subtracted. */
+    fun remainingForKeysDp(totalHeightDp: Double, fixedChromeDp: Double): Double =
+        (totalHeightDp - fixedChromeDp).coerceAtLeast(0.0)
+
+    fun fitsWithoutScroll(neededHeightDp: Double, availableHeightDp: Double): Boolean =
+        neededHeightDp <= availableHeightDp
+}
+
+/** Fixed plate: silver disc, finger stop and teal center. Never rotates. */
 class RotaryDiscView(context: Context) : View(context) {
 
     private val platePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -88,11 +166,6 @@ class RotaryDiscView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = UiKit.dpF(context, 1.5f)
         color = Color.rgb(0x6E, 0x7B, 0x87)
-    }
-    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = UiKit.dpF(context, 1.5f)
-        color = Color.argb(90, 40, 50, 60)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -117,9 +190,9 @@ class RotaryDiscView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, radius, ringPaint)
         canvas.drawCircle(cx, cy, radius * 0.90f, ringPaint)
 
-        // Finger-stop wedge in the south-east gap (between 0 and 1).
+        // Finger-stop wedge in the south-east gap (between 0 and 1), fixed.
         canvas.save()
-        canvas.rotate(38f, cx, cy)
+        canvas.rotate(RotaryDialGeometry.STOP_DEG.toFloat(), cx, cy)
         val stopLeft = cx + radius * 0.62f
         val stopTop = cy - radius * 0.075f
         val stopRight = cx + radius * 0.94f
@@ -138,17 +211,7 @@ class RotaryDiscView(context: Context) : View(context) {
         canvas.drawPath(fingerPath, stopStroke)
         canvas.restore()
 
-        // Dark outlines where the digit holes sit (buttons are drawn on top).
-        val orbit = radius * 0.74f
-        val holeRadius = radius * 0.185f
-        for (digit in RotaryDialGeometry.DIGITS) {
-            val (x, y) = RotaryDialGeometry.position(
-                cx.toDouble(), cy.toDouble(), orbit.toDouble(), digit
-            )
-            canvas.drawCircle(x.toFloat(), y.toFloat(), holeRadius, holePaint)
-        }
-
-        // Teal center with an original handset glyph.
+        // Teal center with an original handset glyph; fixed like a real card.
         val centerRadius = radius * 0.36f
         centerPaint.shader = RadialGradient(
             cx - centerRadius * 0.3f, cy - centerRadius * 0.3f, centerRadius * 1.3f,
@@ -176,13 +239,40 @@ class RotaryDiscView(context: Context) : View(context) {
     }
 }
 
+/** Digit-hole outlines that rotate with the wheel. */
+class RotaryHolesView(context: Context) : View(context) {
+
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = UiKit.dpF(context, 1.5f)
+        color = Color.argb(90, 40, 50, 60)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2.0
+        val cy = height / 2.0
+        val pad = UiKit.dpF(context, 6f).toDouble()
+        val radius = (minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)
+        if (radius <= 0.0) return
+        val orbit = radius * 0.74
+        val holeRadius = (radius * 0.185).toFloat()
+        for (digit in RotaryDialGeometry.DIGITS) {
+            val (x, y) = RotaryDialGeometry.position(cx, cy, orbit, digit)
+            canvas.drawCircle(x.toFloat(), y.toFloat(), holeRadius, holePaint)
+        }
+    }
+}
+
 /**
- * Rotary dial pad: a painted metal disc with real, focusable digit buttons
- * arranged around it. A simple tap on a digit always enters that digit
- * (no rotary drag gesture is required, so TalkBack and switch access work),
- * with a light press animation and haptic. Long-pressing 0 enters "+",
- * exactly like the classic keypad. All artwork is drawn in code; no
- * external assets are bundled.
+ * Analog rotary dial pad with a real drag gesture: press a digit hole,
+ * drag clockwise until the digit reaches the finger stop, lift, and the
+ * wheel springs back; the digit enters through [onDigit] only when the
+ * return completes. Releasing early cancels with no digit entered.
+ * A plain touch tap does not enter a digit. The digit buttons stay real,
+ * focusable views so TalkBack / switch / keyboard activation (ACTION_CLICK,
+ * which bypasses touch dispatch) still enters the digit for accessibility;
+ * long-pressing 0 activates "+" the same way. All artwork is drawn in code.
  */
 class RotaryDialPadView(
     context: Context,
@@ -190,11 +280,28 @@ class RotaryDialPadView(
 ) : FrameLayout(context) {
 
     private val digitViews = LinkedHashMap<Char, TextView>()
+    private val rotor = FrameLayout(context)
+    private var returnAnimator: ValueAnimator? = null
+    private var toneGenerator: ToneGenerator? = null
+
+    private var dragDigit: Char? = null
+    private var dragRotationDeg = 0.0
+    private var lastPointerAngleDeg = 0.0
+    private var lastTickBucket = -1
 
     init {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
+        contentDescription = "قرص دوّار، اسحب الرقم مع عقارب الساعة حتى مسند الإصبع ثم ارفع إصبعك"
         addView(
             RotaryDiscView(context),
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        rotor.addView(
+            RotaryHolesView(context),
+            LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        addView(
+            rotor,
             LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         val holeFill = GradientDrawable().apply {
@@ -217,15 +324,14 @@ class RotaryDialPadView(
                 background = holeFill.constantState?.newDrawable()?.mutate()
                 isClickable = true
                 isFocusable = true
+                isLongClickable = true
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 contentDescription = "رقم $digit"
+                // Accessibility / keyboard activation path only: touch taps
+                // are intercepted above for the rotary drag, so a normal
+                // tap never reaches this listener as a touch event.
                 setOnClickListener {
                     UiKit.tapHaptic(it)
-                    animate().scaleX(0.92f).scaleY(0.92f).setDuration(70L)
-                        .withEndAction {
-                            animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
-                        }
-                        .start()
                     onDigit(digit.toString())
                 }
                 if (digit == '0') {
@@ -237,8 +343,166 @@ class RotaryDialPadView(
                 }
             }
             digitViews[digit] = key
-            addView(key, LayoutParams(0, 0))
+            rotor.addView(key, LayoutParams(0, 0))
         }
+    }
+
+    private fun centerX() = width / 2.0
+    private fun centerY() = height / 2.0
+
+    private fun orbitRadiusPx(): Double {
+        val pad = UiKit.dp(context, 6).toDouble()
+        return ((minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)) * 0.74
+    }
+
+    private fun keySizePx(): Int {
+        val pad = UiKit.dp(context, 6).toDouble()
+        val radius = (minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)
+        return maxOf(UiKit.dp(context, 48), (radius * 0.37).toInt())
+    }
+
+    private fun pointerAngleDeg(x: Float, y: Float): Double =
+        RotaryDialGeometry.normalize(Math.toDegrees(atan2((y - centerY()).toDouble(), (x - centerX()).toDouble())))
+
+    private fun digitAt(x: Float, y: Float): Char? {
+        if (width == 0 || height == 0) return null
+        val dx = x - centerX()
+        val dy = y - centerY()
+        val dist = hypot(dx, dy)
+        val orbit = orbitRadiusPx()
+        val halfKey = keySizePx() / 2.0
+        if (dist < orbit - halfKey * 1.15 || dist > orbit + halfKey * 1.15) return null
+        val digit = RotaryDialGeometry.digitForAngle(pointerAngleDeg(x, y)) ?: return null
+        val (hx, hy) = RotaryDialGeometry.position(centerX(), centerY(), orbit, digit)
+        val hit = hypot(x - hx, y - hy)
+        return if (hit <= halfKey * 1.15) digit else null
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (returnAnimator?.isRunning == true) return false
+        if (ev.actionMasked != MotionEvent.ACTION_DOWN) return false
+        val digit = digitAt(ev.x, ev.y) ?: return false
+        dragDigit = digit
+        dragRotationDeg = 0.0
+        lastPointerAngleDeg = pointerAngleDeg(ev.x, ev.y)
+        lastTickBucket = -1
+        // Claim the gesture before the digit button sees it, so the page
+        // does not scroll and a plain tap cannot enter a digit by touch.
+        parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        val digit = dragDigit ?: return super.onTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val angle = pointerAngleDeg(ev.x, ev.y)
+                val delta = RotaryDialGeometry.signedDeltaDeg(lastPointerAngleDeg, angle)
+                lastPointerAngleDeg = angle
+                if (kotlin.math.abs(delta) > 60.0) return true
+                dragRotationDeg = RotaryDialGeometry.clampedRotationDeg(
+                    digit, dragRotationDeg + delta
+                )
+                rotor.rotation = dragRotationDeg.toFloat()
+                val bucket = (dragRotationDeg / RotaryDialGeometry.STEP_DEG.absoluteValue).toInt()
+                if (bucket != lastTickBucket) {
+                    lastTickBucket = bucket
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val enter = RotaryDialGeometry.shouldEnterOnRelease(digit, dragRotationDeg)
+                finishDrag(returnDigit = if (enter) digit else null)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                finishDrag(returnDigit = null)
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun finishDrag(returnDigit: Char?) {
+        val digit = returnDigit
+        val from = dragRotationDeg
+        dragDigit = null
+        dragRotationDeg = 0.0
+        returnAnimator?.cancel()
+        if (from <= 0.5) {
+            rotor.rotation = 0f
+            if (digit != null) {
+                playDialTone(digit)
+                onDigit(digit.toString())
+            }
+            return
+        }
+        val animator = ValueAnimator.ofFloat(from.toFloat(), 0f).apply {
+            duration = RotaryDialGeometry.returnDurationMs(from)
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { anim ->
+                rotor.rotation = anim.animatedValue as Float
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    rotor.rotation = 0f
+                    returnAnimator = null
+                    if (digit != null) {
+                        playDialTone(digit)
+                        onDigit(digit.toString())
+                    }
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    rotor.rotation = 0f
+                    returnAnimator = null
+                }
+            })
+        }
+        returnAnimator = animator
+        animator.start()
+    }
+
+    private fun playDialTone(digit: Char) {
+        try {
+            val tone = when (digit) {
+                '1' -> ToneGenerator.TONE_DTMF_1
+                '2' -> ToneGenerator.TONE_DTMF_2
+                '3' -> ToneGenerator.TONE_DTMF_3
+                '4' -> ToneGenerator.TONE_DTMF_4
+                '5' -> ToneGenerator.TONE_DTMF_5
+                '6' -> ToneGenerator.TONE_DTMF_6
+                '7' -> ToneGenerator.TONE_DTMF_7
+                '8' -> ToneGenerator.TONE_DTMF_8
+                '9' -> ToneGenerator.TONE_DTMF_9
+                '0' -> ToneGenerator.TONE_DTMF_0
+                else -> return
+            }
+            val generator = toneGenerator ?: ToneGenerator(
+                AudioManager.STREAM_DTMF, 70
+            ).also { toneGenerator = it }
+            generator.startTone(tone, 130)
+        } catch (_: Exception) {
+            // Sound is garnish only; dialing must work without it.
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        returnAnimator?.cancel()
+        returnAnimator = null
+        try {
+            toneGenerator?.release()
+        } catch (_: Exception) {
+        }
+        toneGenerator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rotor.pivotX = w / 2f
+        rotor.pivotY = h / 2f
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -246,12 +510,14 @@ class RotaryDialPadView(
         val w = width
         val h = height
         if (w == 0 || h == 0) return
+        rotor.pivotX = w / 2f
+        rotor.pivotY = h / 2f
         val cx = w / 2.0
         val cy = h / 2.0
         val pad = UiKit.dp(context, 6).toDouble()
         val radius = (minOf(w, h) / 2.0 - pad).coerceAtLeast(0.0)
         val orbit = radius * 0.74
-        val keySize = maxOf(UiKit.dp(context, 48), (radius * 0.37).toInt())
+        val keySize = keySizePx()
         for ((digit, key) in digitViews) {
             val (x, y) = RotaryDialGeometry.position(cx, cy, orbit, digit)
             val half = keySize / 2

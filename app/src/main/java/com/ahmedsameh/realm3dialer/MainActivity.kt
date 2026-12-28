@@ -447,6 +447,7 @@ class MainActivity : Activity() {
     private fun showFeedback(message: String) {
         if (::messageStatus.isInitialized) {
             messageStatus.text = message
+            messageStatus.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
         }
         if (!::snackbarView.isInitialized || message.isBlank()) return
         snackbarHideRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -651,18 +652,14 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun buildDialpadPanel(): View {
-        val scroll = ScrollView(this).apply {
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-        }
-        collapsing(scroll)
+        // No scrolling on the dialpad (v1.6.0): the keypad area takes the
+        // weighted leftover space and the call row is pinned above the
+        // bottom navigation, so short screens never need a scroll.
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(18), dp(6), dp(18), dp(18))
+            setPadding(dp(18), dp(6), dp(18), dp(10))
         }
-        scroll.addView(column)
 
         // Setup status card (hidden once configured)
         setupCard = elevatedCard(strokeColor = color(R.color.accent))
@@ -687,32 +684,56 @@ class MainActivity : Activity() {
             }
         )
         setupCard.addView(setupHeader)
+        // Collapsible: on first run this card is tall, so let the user fold
+        // it away instead of pushing the dialpad below the fold.
+        val setupChevron = ImageView(this).apply {
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_chevron_down, color(R.color.on_surface_variant), 20)
+            )
+            contentDescription = "طي قسم إكمال الإعداد أو توسيعه"
+        }
+        setupHeader.addView(
+            setupChevron,
+            LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(8) }
+        )
+        val setupContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        setupHeader.isClickable = true
+        setupHeader.isFocusable = true
+        setupHeader.contentDescription = "إكمال الإعداد، اضغط للطي أو التوسيع"
+        UiMotion.pressFeedback(setupHeader)
+        setupHeader.setOnClickListener {
+            val collapsed = setupContent.visibility != View.GONE
+            setupContent.visibility = if (collapsed) View.GONE else View.VISIBLE
+            setupChevron.rotation = if (collapsed) 180f else 0f
+            UiKit.tapHaptic(it)
+        }
+        setupCard.addView(setupContent)
         setupText = bodyText("").apply {
             textSize = 13f
             setTextColor(color(R.color.on_surface_variant))
             setPadding(0, dp(8), 0, dp(4))
         }
-        setupCard.addView(setupText)
+        setupContent.addView(setupText)
         setupDefaultButton = actionButton("تعيين كتطبيق اتصال افتراضي", primary = true) {
             requestDefaultDialer()
         }
-        setupCard.addView(setupDefaultButton)
+        setupContent.addView(setupDefaultButton)
         setupPermissionsButton = actionButton("طلب صلاحيات الاتصال") {
             requestCorePermissions()
         }
-        setupCard.addView(setupPermissionsButton)
+        setupContent.addView(setupPermissionsButton)
         setupNotificationsButton = actionButton("تفعيل إشعارات التطبيق") {
             openNotificationSettings()
         }
-        setupCard.addView(setupNotificationsButton)
+        setupContent.addView(setupNotificationsButton)
         setupFullScreenButton = actionButton("إذن الإشعار بملء الشاشة") {
             openFullScreenIntentSettings()
         }
-        setupCard.addView(setupFullScreenButton)
+        setupContent.addView(setupFullScreenButton)
         column.addView(setupCard)
-
-        // Spacer pushes keypad comfortably into thumb zone
-        column.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
         // Number display card
         numberInput = EditText(this).apply {
@@ -822,7 +843,7 @@ class MainActivity : Activity() {
                 20f,
                 color(R.color.accent_ripple)
             )
-            minimumHeight = dp(40)
+            minimumHeight = dp(48)
             setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
             UiMotion.pressFeedback(this)
@@ -966,7 +987,10 @@ class MainActivity : Activity() {
         classicKeypadView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        keysHolder.addView(classicKeypadView)
+        keysHolder.addView(
+            classicKeypadView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
 
         // Tactile 3x4 keypad
         val keys = listOf(
@@ -1053,7 +1077,7 @@ class MainActivity : Activity() {
                 )
                 row.addView(
                     key,
-                    LinearLayout.LayoutParams(0, dp(68), 1f).apply {
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                         marginStart = dp(5)
                         marginEnd = dp(5)
                         topMargin = dp(5)
@@ -1061,11 +1085,14 @@ class MainActivity : Activity() {
                     }
                 )
             }
-            classicKeypadView.addView(row)
+            classicKeypadView.addView(
+                row,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            )
         }
 
-        // Analog rotary dial (opt-in): painted metal disc with real digit
-        // buttons; a tap always enters the digit, long-press 0 enters "+".
+        // Analog rotary dial (opt-in): real drag-to-the-stop gesture with
+        // spring return; digit buttons stay focusable for accessibility.
         rotaryDialContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -1073,7 +1100,8 @@ class MainActivity : Activity() {
             RotaryDialPadView(this) { digit -> appendDigit(digit) },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(330)
+                0,
+                1f
             ).apply { topMargin = dp(4) }
         )
         val rotaryExtraRow = LinearLayout(this).apply {
@@ -1116,8 +1144,16 @@ class MainActivity : Activity() {
             )
         }
         rotaryDialContainer.addView(rotaryExtraRow)
-        keysHolder.addView(rotaryDialContainer)
-        column.addView(keysHolder)
+        keysHolder.addView(
+            rotaryDialContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+        column.addView(
+            keysHolder,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                topMargin = dp(2)
+            }
+        )
         applyDialStyle()
 
         // Bottom call + backspace row
@@ -1210,10 +1246,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_surface_variant))
             setPadding(dp(8), dp(8), dp(8), 0)
+            visibility = View.GONE
         }
         column.addView(messageStatus)
 
-        return scroll
+        return column
     }
 
     private fun appendDigit(digit: String) {
@@ -2842,7 +2879,7 @@ class MainActivity : Activity() {
                 textSize = 12.5f
                 typeface = UiKit.arabic(this@MainActivity, bold = false)
                 gravity = Gravity.CENTER
-                minimumHeight = dp(36)
+                minimumHeight = dp(48)
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 contentDescription = "فلترة جهات الاتصال: $chipLabel"
                 UiMotion.pressFeedback(this)
