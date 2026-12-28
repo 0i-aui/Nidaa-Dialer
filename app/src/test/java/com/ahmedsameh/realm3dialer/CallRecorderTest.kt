@@ -102,4 +102,21 @@ class CallRecorderTest {
         assertTrue(name.startsWith("call_"))
         assertTrue(name.endsWith("_xxxx4567.wav"))
     }
+    @Test
+    fun wavSampleRateReadsHeaderLittleEndian() {
+        // The AAC encoder trusts the WAV master's own header rate over
+        // the requested rate, so a wrong parse would pitch-shift audio.
+        val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(24, 48_000)
+        }.array()
+        val file = java.io.File.createTempFile("nidaa_wav_rate", ".wav")
+        try {
+            file.writeBytes(header)
+            assertEquals(48_000, CallRecorder.wavSampleRate(file))
+        } finally {
+            file.delete()
+        }
+        assertEquals(0, CallRecorder.wavSampleRate(java.io.File("/nonexistent/nidaa.wav")))
+    }
+
 }

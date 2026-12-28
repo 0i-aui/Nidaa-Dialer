@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Environment
@@ -13,6 +17,8 @@ import android.os.SystemClock
 import android.telecom.CallAudioState
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,9 +27,12 @@ import java.util.Locale
  * Visible, on-device call recorder tuned for Android 10 / Realme 3 (RMX1821):
  * - Default storage is PRIVATE internal app storage (`context.filesDir/Recordings`).
  * - Legacy files in `getExternalFilesDir/Music/Recordings` remain readable read-only.
- * - Never overwrites an active cellular call's `AudioManager.MODE_IN_CALL` except for the
- *   Cube-recipe candidate (v1.3.0), which forces `MODE_IN_COMMUNICATION` while it runs and
- *   restores the previous mode on fallback/stop.
+ * - Never calls `setMode(MODE_IN_CALL)` (v1.4.0): the Cube-recipe candidate forces
+ *   `MODE_IN_COMMUNICATION` while it runs and the override is released with
+ *   `MODE_NORMAL` on stop/failure/call end/service destroy — the previous mode is
+ *   never "restored" by this app. PCM captures write an untouched WAV master at
+ *   48 kHz which production converts to AAC-LC 96 kbps on stop (WAV kept only in
+ *   the Recording Lab, or when encoding fails).
  * - Attempts candidates from [RecordingPlan] in order and *verifies actual non-zero
  *   audio* shortly after each start. A candidate that delivers digital silence — what
  *   Android 10's telephony policy hands ordinary apps for `VOICE_CALL` — is discarded and
@@ -66,6 +75,12 @@ object CallRecorder {
     /** True while the active candidate forced MODE_IN_COMMUNICATION (Cube recipe). */
     @Volatile var activeForceCommunicationMode: Boolean = false
         private set
+    /** True while the platform reports the recording client silenced, or >3 s of exact zeros. */
+    @Volatile var mutedWarning: Boolean = false
+        private set
+    /** Muted state captured at the last stop(), for the diagnostics report. */
+    @Volatile var lastRecordingMuted: Boolean = false
+        private set
     /** Platform call effects explicitly disabled on the active PCM session (-1 = none/MediaRecorder). */
     @Volatile var activeEffectsDisabledCount: Int = -1
         private set
@@ -78,8 +93,11 @@ object CallRecorder {
     private var activeDescriptor: ParcelFileDescriptor? = null
     private var recordingContext: Context? = null
     private var audioManager: AudioManager? = null
-    private var previousAudioMode: Int? = null
-    private var forcedCommRestoreMode: Int? = null
+    /** True between applying our MODE_IN_COMMUNICATION override and releasing it with MODE_NORMAL. */
+    private var modeOverrideApplied: Boolean = false
+    /** Route we changed to SPEAKER, to restore only because we changed it. */
+    private var routeChangedByRecorder: Int? = null
+    private var mutedAlertPosted: Boolean = false
     private var capturedNonZeroAudio: Boolean = false
     private var capturedNonZeroPrimary: Boolean = false
     private var silenceAlertPosted: Boolean = false
@@ -139,6 +157,8 @@ object CallRecorder {
         capturedNonZeroPrimary = false
         silenceAlertPosted = false
         downlinkAlertPosted = false
+        mutedWarning = false
+        mutedAlertPosted = false
         candidateVerified = false
         activeNumber = number
 
@@ -153,14 +173,13 @@ object CallRecorder {
         val initialMode = manager?.mode
         try {
             audioManager = manager
-            // Preserve MODE_IN_CALL during live cellular calls; changing it to
-            // MODE_IN_COMMUNICATION breaks MediaTek telephony capture routing.
-            if (initialMode == AudioManager.MODE_NORMAL) {
-                previousAudioMode = initialMode
-                runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
-            } else {
-                previousAudioMode = null
-            }
+            // v1.4.0 mode handling: never call setMode(MODE_IN_CALL) and
+            // never "restore a previous mode". Candidates that need
+            // MODE_IN_COMMUNICATION apply it per-candidate in
+            // prepareCandidateRouteLocked and release it with MODE_NORMAL.
+            // When no call is active (initialMode == NORMAL) nothing is
+            // forced up front anymore; the Lab profile A measures exactly
+            // that untouched-mode path.
 
             // Speakerphone-first planning (v1.2.0): when the call is on the
             // loudspeaker — or the opt-in auto-speaker option is about to put
@@ -175,10 +194,11 @@ object CallRecorder {
             val willAutoSpeaker = DialPrefs(context).autoSpeakerOnRecord &&
                 route == CallAudioState.ROUTE_EARPIECE
             if (willAutoSpeaker) {
-                CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-                // Give the telephony audio path a moment to settle on the
-                // loudspeaker before the microphone stream opens.
-                runCatching { Thread.sleep(400L) }
+                // Wait (at most 1.5 s) for onCallAudioStateChanged to
+                // confirm the loudspeaker route before the microphone
+                // stream opens; the previous route is restored on stop
+                // only because we changed it.
+                waitForSpeakerRouteLocked(context)
             }
             val onSpeaker = onSpeakerNow || willAutoSpeaker
 
@@ -210,8 +230,8 @@ object CallRecorder {
             startSamplerLocked(context.applicationContext, session)
             return true
         } catch (e: Exception) {
-            restoreForcedCommModeLocked()
-            restoreAudioMode()
+            releaseModeOverrideLocked()
+            restoreRouteIfChangedLocked()
             val msg = e.message ?: "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
             lastError = msg
             CallSession.logDiagnostic("recorder start failed: ${e.javaClass.simpleName}")
@@ -243,7 +263,8 @@ object CallRecorder {
                 disableCallEffects = attempt.disableCallEffects,
                 targetFile = target.file,
                 targetUri = target.uri,
-                targetDescriptor = target.descriptor
+                targetDescriptor = target.descriptor,
+                profileLabel = "prod-${attempt.kind.name.lowercase(Locale.US)}"
             )
             if (rec.start()) {
                 pcmRecorder = rec
@@ -323,7 +344,7 @@ object CallRecorder {
             runCatching { mr.release() }
         }
         runCatching { descriptor?.close() }
-        restoreForcedCommModeLocked()
+        releaseModeOverrideLocked()
         file?.takeIf { it.exists() }?.delete()
         uri?.let { u -> runCatching { ctx?.contentResolver?.delete(u, null, null) } }
     }
@@ -335,6 +356,8 @@ object CallRecorder {
         downlinkSilentWarning = false
         silenceAlertPosted = false
         downlinkAlertPosted = false
+        mutedWarning = false
+        mutedAlertPosted = false
         lastPeakAmplitude = 0
     }
 
@@ -393,6 +416,7 @@ object CallRecorder {
         isRecording = false
         recordingSession++
         candidateVerified = true
+        restoreRouteIfChangedLocked()
         val msg = "تعذّر بدء التسجيل على هذا الجهاز."
         lastError = msg
         CallNotification.postRecordingAlert(context, "فشل تسجيل المكالمة", msg)
@@ -426,53 +450,91 @@ object CallRecorder {
     }
 
     /**
-     * Applies a candidate's Cube-recipe route preparation *before* its
-     * capture opens: loudspeaker route for [CaptureCandidate.requireSpeaker]
-     * and `MODE_IN_COMMUNICATION` for [CaptureCandidate.forceCommunicationMode]
-     * (the documented Cube ACR workaround for Android 10 mic capture during
-     * calls). Non-Cube candidates restore the previous mode first, so a
-     * failed Cube attempt never leaks the forced mode into later candidates
-     * or back into the call. Caller holds the [CallRecorder] lock.
+     * Applies a candidate's route/mode preparation *before* its capture
+     * opens (v1.4.0): loudspeaker route is requested and confirmed via
+     * CallSession.audioState within 1.5 s for [CaptureCandidate.requireSpeaker];
+     * `MODE_IN_COMMUNICATION` is applied for
+     * [CaptureCandidate.forceCommunicationMode]. Anything we changed is
+     * undone by releasing our own override — route back only if we changed
+     * it, mode with MODE_NORMAL, never by restoring a previous mode and
+     * never by calling setMode(MODE_IN_CALL). Caller holds the lock.
      */
     private fun prepareCandidateRouteLocked(
         context: Context,
         attempt: RecordingPlan.CaptureCandidate
     ) {
-        if (!attempt.forceCommunicationMode && !attempt.requireSpeaker) {
-            restoreForcedCommModeLocked()
-            return
-        }
-        if (attempt.requireSpeaker && CallSession.audioState?.route != CallAudioState.ROUTE_SPEAKER) {
-            CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-            runCatching { Thread.sleep(400L) }
+        if (attempt.requireSpeaker) {
+            waitForSpeakerRouteLocked(context)
+        } else {
+            restoreRouteIfChangedLocked()
         }
         if (attempt.forceCommunicationMode) {
-            val manager = audioManager
-                ?: context.getSystemService(AudioManager::class.java)
-                    ?.also { audioManager = it }
-            val current = manager?.mode
-            if (manager != null && current != null &&
-                current != AudioManager.MODE_IN_COMMUNICATION
-            ) {
-                if (forcedCommRestoreMode == null) forcedCommRestoreMode = current
-                runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
-            }
-            CallSession.logDiagnostic(
-                "recorder cube prep: mode=${manager?.mode} " +
-                    "route=${CallSession.audioState?.route} restoreTo=$forcedCommRestoreMode"
-            )
+            applyCommunicationModeLocked(context)
+        } else {
+            releaseModeOverrideLocked()
         }
     }
 
-    /** Undoes [prepareCandidateRouteLocked]'s forced communication mode, once. */
-    private fun restoreForcedCommModeLocked() {
-        val restoreTo = forcedCommRestoreMode ?: return
-        forcedCommRestoreMode = null
+    private fun waitForSpeakerRouteLocked(context: Context) {
+        val current = CallSession.audioState?.route
+        if (current == CallAudioState.ROUTE_SPEAKER) return
+        if (routeChangedByRecorder == null) {
+            routeChangedByRecorder = current ?: CallAudioState.ROUTE_EARPIECE
+        }
+        CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+        val deadline = SystemClock.elapsedRealtime() + 1500L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (CallSession.audioState?.route == CallAudioState.ROUTE_SPEAKER) break
+            runCatching { Thread.sleep(50L) }
+        }
+        CallSession.logDiagnostic(
+            "recorder speaker route wait done route=${CallSession.audioState?.route}"
+        )
+    }
+
+    private fun restoreRouteIfChangedLocked() {
+        val previous = routeChangedByRecorder ?: return
+        routeChangedByRecorder = null
+        CallSession.setAudioRoute(previous)
+        CallSession.logDiagnostic("recorder speaker route restored to $previous")
+    }
+
+    private fun applyCommunicationModeLocked(context: Context) {
+        val manager = audioManager
+            ?: context.getSystemService(AudioManager::class.java)
+                ?.also { audioManager = it }
+        if (manager != null) {
+            runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
+        }
+        modeOverrideApplied = true
+        CallSession.logDiagnostic(
+            "recorder comm mode applied: mode=${manager?.mode}"
+        )
+    }
+
+    /**
+     * Releases only our own mode override with MODE_NORMAL (v1.4.0). The
+     * previous mode is never restored and MODE_IN_CALL is never set, so no
+     * MODIFY_PHONE_STATE denial can come from this path; Telecom returns
+     * the audio mode to IN_CALL by itself during an active call, which the
+     * Lab profile C verifies on device.
+     */
+    private fun releaseModeOverrideLocked() {
+        if (!modeOverrideApplied) return
+        modeOverrideApplied = false
         val manager = audioManager
         if (manager != null) {
-            runCatching { manager.mode = restoreTo }
+            runCatching { manager.mode = AudioManager.MODE_NORMAL }
         }
-        CallSession.logDiagnostic("recorder cube prep undone: mode restored to $restoreTo")
+        val after = runCatching { manager?.mode ?: -1 }.getOrDefault(-1)
+        RecordingDiagnostics.log(RecordingDiagnostics.stopLine(after))
+        CallSession.logDiagnostic("recorder comm mode released readback=$after")
+    }
+
+    /** Service-destroy path: release our override even without a recording. */
+    @Synchronized
+    fun releaseModeOverride() {
+        releaseModeOverrideLocked()
     }
 
     private fun openOutputTarget(
@@ -532,6 +594,27 @@ object CallRecorder {
 
         val prevSilence = silenceWarning
         val prevDownlink = downlinkSilentWarning
+        val prevMuted = mutedWarning
+
+        // v1.4.0 muted detection: the platform reports our recording
+        // client silenced (AudioRecordingConfiguration.isClientSilenced,
+        // tracked by AudioPcmRecorder's callback), or the stream is more
+        // than 3 s of exact digital zeros. Shown once per candidate; no
+        // candidate/mode switching happens after the initial 2 s check.
+        val pcmMuted = pcm?.isMutedBySystem() == true
+        mutedWarning = pcmMuted
+        if (pcmMuted && !mutedAlertPosted) {
+            mutedAlertPosted = true
+            RecordingDiagnostics.log(
+                "SILENCED clientSilenced=${pcm?.clientSilenced} " +
+                    "zeroRunSec=${String.format(Locale.US, "%.2f", pcm?.zeroRunSeconds() ?: 0f)}"
+            )
+            CallNotification.postRecordingAlert(
+                context,
+                "التسجيل مكتوم",
+                "النظام يبلّغ أن عميل التسجيل مكتوم أو أن الصوت أصفار كاملة — راجع ملف التسجيل بعد الحفظ وتحقق من مسموعية الطرف الآخر."
+            )
+        }
 
         if (amp > 0 || (pcm != null && pcm.peakAmplitude > 0)) {
             capturedNonZeroAudio = true
@@ -566,7 +649,9 @@ object CallRecorder {
             }
         }
 
-        if (silenceWarning != prevSilence || downlinkSilentWarning != prevDownlink) {
+        if (silenceWarning != prevSilence || downlinkSilentWarning != prevDownlink ||
+            mutedWarning != prevMuted
+        ) {
             CallSession.refreshNotifications()
         }
         return amp
@@ -576,6 +661,7 @@ object CallRecorder {
         lastError = null
         silenceWarning = false
         downlinkSilentWarning = false
+        mutedWarning = false
     }
 
     private fun createMediaRecorder(
@@ -620,6 +706,7 @@ object CallRecorder {
             !capturedNonZeroPrimary &&
             (pcm?.primaryPeakAmplitude ?: 0) == 0
         val wasMicFallback = isMicOnlyFallback
+        val wasMuted = mutedWarning || (pcm?.isMutedBySystem() == true)
         val elapsed = elapsedMillis()
 
         mediaRecorder = null
@@ -642,6 +729,7 @@ object CallRecorder {
         activeEffectsDisabledCount = -1
         lastPeakAmplitude = 0
         var stopFailed = false
+        var encodedFile: File? = file
 
         if (pcm != null) {
             val wroteData = pcm.stop()
@@ -651,6 +739,11 @@ object CallRecorder {
                 if (uri != null) {
                     runCatching { ctx?.contentResolver?.delete(uri, null, null) }
                 }
+            } else if (ctx != null) {
+                // v1.4.0: production PCM recordings are stored as AAC-LC
+                // 96 kbps encoded from the untouched WAV master. The WAV
+                // is kept only when encoding fails (honest fallback).
+                encodedFile = encodePcmMasterLocked(ctx, file, uri, pcm.actualSampleRate)
             }
         }
         if (mr != null) {
@@ -671,9 +764,10 @@ object CallRecorder {
         if (file != null && file.exists() && file.length() == 0L) {
             file.delete()
         }
-        restoreForcedCommModeLocked()
-        restoreAudioMode()
+        releaseModeOverrideLocked()
+        restoreRouteIfChangedLocked()
         recordingContext = null
+        lastRecordingMuted = wasMuted
 
         if (stopFailed) {
             val msg = "تعذّر إنهاء ملف التسجيل؛ قد يكون الملف غير صالح."
@@ -696,18 +790,200 @@ object CallRecorder {
                     "downlinkSilent=$hadSilentDownlink stopFailed=$stopFailed"
             )
         }
-        return if (file != null && file.exists() && file.length() > 0L) file else null
+        return if (encodedFile != null && encodedFile.exists() && encodedFile.length() > 0L) {
+            encodedFile
+        } else if (file != null && file.exists() && file.length() > 0L) {
+            file
+        } else {
+            null
+        }
     }
 
-    @Synchronized
-    private fun restoreAudioMode() {
-        val manager = audioManager
-        val mode = previousAudioMode
-        if (manager != null && mode != null) {
-            runCatching { manager.mode = mode }
+    /**
+     * Encodes the finished WAV master (internal file or SAF document) to
+     * AAC-LC 96 kbps for production storage and deletes the WAV on
+     * success. Returns the final internal file, or null for SAF targets; on
+     * any failure the WAV is kept and [sourceFile] returned.
+     * Caller holds the lock (stop()).
+     */
+    private fun encodePcmMasterLocked(
+        context: Context,
+        sourceFile: File?,
+        sourceUri: Uri?,
+        sampleRate: Int
+    ): File? {
+        val fromUri = sourceUri != null
+        val src: File = sourceFile?.takeIf { it.exists() && it.length() > 44L } ?: run {
+            if (sourceUri == null) return sourceFile
+            val tmp = File(context.cacheDir, "nidaa_enc_src_${System.currentTimeMillis()}.wav")
+            try {
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                }
+            } catch (_: Exception) {
+                return sourceFile
+            }
+            if (!tmp.exists() || tmp.length() <= 44L) return sourceFile
+            tmp
         }
-        audioManager = null
-        previousAudioMode = null
+        val rate = wavSampleRate(src).takeIf { it > 0 } ?: sampleRate
+        val docName = if (fromUri) {
+            runCatching { DocumentFile.fromSingleUri(context, sourceUri)?.name }.getOrNull()
+        } else {
+            null
+        }
+        val stem = (docName ?: src.name)
+            .removeSuffix(".wav").removeSuffix(".WAV")
+            .ifBlank { "recording" }
+        if (fromUri) {
+            val tmpDest = File(context.cacheDir, "nidaa_enc_${System.currentTimeMillis()}.m4a")
+            if (!encodeWavToAac(src, tmpDest, rate)) {
+                tmpDest.delete()
+                if (src != sourceFile) runCatching { src.delete() }
+                RecordingDiagnostics.log("ENC wav->aac FAILED keep wav uri rate=$rate")
+                return sourceFile
+            }
+            val createdUri = runCatching {
+                val treeUri = selectedFolderUri(context) ?: return@runCatching null
+                val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return@runCatching null
+                tree.createFile("audio/mp4", "$stem.m4a")?.uri
+            }.getOrNull()
+            if (createdUri != null) {
+                val copied = runCatching {
+                    context.contentResolver.openOutputStream(createdUri, "w")?.use { out ->
+                        FileInputStream(tmpDest).use { input -> input.copyTo(out) }
+                    }
+                    true
+                }.getOrDefault(false)
+                tmpDest.delete()
+                if (copied) {
+                    runCatching { context.contentResolver.delete(sourceUri!!, null, null) }
+                    if (src != sourceFile) runCatching { src.delete() }
+                    RecordingDiagnostics.log("ENC wav->aac ok uri rate=$rate")
+                    return null
+                }
+            }
+            tmpDest.delete()
+            if (src != sourceFile) runCatching { src.delete() }
+            RecordingDiagnostics.log("ENC wav->aac FAILED keep wav uri rate=$rate")
+            return sourceFile
+        }
+        val destFile = File(src.parentFile, "$stem.m4a")
+        return if (encodeWavToAac(src, destFile, rate)) {
+            runCatching { src.delete() }
+            RecordingDiagnostics.log("ENC wav->aac ok file=${destFile.name} rate=$rate")
+            destFile
+        } else {
+            destFile.delete()
+            RecordingDiagnostics.log("ENC wav->aac FAILED keep wav rate=$rate")
+            sourceFile
+        }
+    }
+
+    /** WAV master -> AAC-LC 96 kbps mono via MediaCodec/MediaMuxer. */
+    private fun encodeWavToAac(source: File, dest: File, sampleRate: Int): Boolean {
+        var codec: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var input: FileInputStream? = null
+        try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+            }
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+            muxer = MediaMuxer(dest.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            input = FileInputStream(source)
+            var skipped = 0L
+            while (skipped < 44L) {
+                val n = input.skip(44L - skipped)
+                if (n <= 0L) break
+                skipped += n
+            }
+            val inBuf = ByteArray(8192)
+            var read = input.read(inBuf)
+            var inputDone = false
+            var outputDone = false
+            var trackIndex = -1
+            var muxerStarted = false
+            var samplesWritten = 0L
+            val info = MediaCodec.BufferInfo()
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIndex = codec.dequeueInputBuffer(10_000)
+                    if (inIndex >= 0) {
+                        val buffer = codec.getInputBuffer(inIndex)
+                        if (read < 0) {
+                            codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else if (buffer != null) {
+                            buffer.clear()
+                            buffer.put(inBuf, 0, read)
+                            val ptsUs = samplesWritten * 1_000_000L / sampleRate
+                            codec.queueInputBuffer(inIndex, 0, read, ptsUs, 0)
+                            samplesWritten += (read / 2).toLong()
+                            read = input.read(inBuf)
+                        }
+                    }
+                }
+                val outIndex = codec.dequeueOutputBuffer(info, 10_000)
+                when (outIndex) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        trackIndex = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    else -> {
+                        if (outIndex >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIndex)
+                            if (outBuf != null && info.size > 0 && muxerStarted) {
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                muxer.writeSampleData(trackIndex, outBuf, info)
+                            }
+                            codec.releaseOutputBuffer(outIndex, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                outputDone = true
+                            }
+                        }
+                    }
+                }
+            }
+            return dest.exists() && dest.length() > 0L
+        } catch (_: Exception) {
+            dest.delete()
+            return false
+        } finally {
+            runCatching { input?.close() }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
+    }
+
+    /** Sample rate from a WAV header (bytes 24-27, little endian), 0 if unreadable. */
+    internal fun wavSampleRate(file: File): Int {
+        return try {
+            FileInputStream(file).use { input ->
+                val header = ByteArray(28)
+                val read = input.read(header)
+                if (read < 28) {
+                    0
+                } else {
+                    (header[24].toInt() and 0xFF) or
+                        ((header[25].toInt() and 0xFF) shl 8) or
+                        ((header[26].toInt() and 0xFF) shl 16) or
+                        ((header[27].toInt() and 0xFF) shl 24)
+                }
+            }
+        } catch (_: Exception) {
+            0
+        }
     }
 
     fun elapsedMillis(): Long = if (isRecording && startElapsedMillis > 0L) {

@@ -46,6 +46,15 @@ object RecordingPlan {
     const val SRC_VOICE_CALL = 4
     const val SRC_VOICE_RECOGNITION = 6
     const val SRC_VOICE_COMMUNICATION = 7
+    const val SRC_UNPROCESSED = 9
+
+    /**
+     * PCM capture rate for v1.4.0: 48 kHz mono untouched WAV master
+     * (AudioPcmRecorder falls back to 16 kHz only if the HAL refuses
+     * 48 kHz). The MediaRecorder last-resort candidate keeps 16 kHz.
+     */
+    const val SAMPLE_RATE_PCM = 48_000
+    const val SAMPLE_RATE_FALLBACK = 16_000
 
     /** How long a PCM candidate may run before its audio must be non-zero. */
     const val VERIFY_DELAY_MS = 2_000L
@@ -66,16 +75,20 @@ object RecordingPlan {
         /** True when only the microphone is captured (other side acoustic only). */
         val micOnly: Boolean,
         /**
-         * True for microphone captures: explicitly disable the platform
-         * AEC/NS/AGC effects on this audio session so far-end speakerphone
-         * audio is not cancelled as "echo" of the near-end voice.
+         * True for microphone captures: disable the platform AEC/NS/AGC
+         * effects on this session so far-end speakerphone audio is not
+         * cancelled as "echo" of the near-end voice. Since v1.4.0 this is
+         * gated on [android.media.AudioRecordingConfiguration.getEffects]:
+         * only effects the active configuration lists are created/disabled,
+         * and an empty list is logged as the possible device ceiling.
          */
         val disableCallEffects: Boolean = false,
         /**
          * Cube recipe step: switch the audio manager to
-         * `MODE_IN_COMMUNICATION` before opening this candidate (and
-         * restore the previous mode on fallback/stop). Applied by
-         * [CallRecorder] so the capture leaves the telephony voice path.
+         * `MODE_IN_COMMUNICATION` before opening this candidate. The
+         * override is released with `MODE_NORMAL` on stop/failure/call
+         * end (v1.4.0) — the previous mode is never restored and
+         * `MODE_IN_CALL` is never set by this app.
          */
         val forceCommunicationMode: Boolean = false,
         /**
@@ -99,14 +112,14 @@ object RecordingPlan {
         // the forced mode switch would be intrusion without benefit.
         val cubeCandidate = CaptureCandidate(
             CaptureKind.CUBE_RECOGNITION, SRC_VOICE_RECOGNITION, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            usePcm = true, sampleRate = SAMPLE_RATE_PCM, enableAgc = false,
             label = "ميكروفون (Cube Helper) + مكبر",
             micOnly = true, disableCallEffects = true,
             forceCommunicationMode = true, requireSpeaker = true
         )
         val recognitionMic = CaptureCandidate(
             micKind, SRC_VOICE_RECOGNITION, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            usePcm = true, sampleRate = SAMPLE_RATE_PCM, enableAgc = false,
             label = micLabel,
             micOnly = true, disableCallEffects = true
         )
@@ -114,22 +127,26 @@ object RecordingPlan {
         // VOICE_RECOGNITION now: in-call plain-MIC capture on MediaTek is
         // routed through the voice handler and reproduced the user's
         // one-sided recordings, while VOICE_RECOGNITION is the documented
-        // no-default-effects source.
+        // no-default-effects source. Since v1.4.0 the plain MIC candidate
+        // is skipped entirely while our accessibility service is enabled
+        // (it is the processed voice-path source most likely to muffle
+        // the far end); it remains available when no accessibility
+        // service is armed.
         val plainMic = CaptureCandidate(
-            if (accessibilityArmed) CaptureKind.MIC_A11Y else CaptureKind.MIC,
+            CaptureKind.MIC,
             SRC_MIC, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = true,
-            label = if (onSpeaker) "$micLabel + مكبر" else micLabel,
+            usePcm = true, sampleRate = SAMPLE_RATE_PCM, enableAgc = false,
+            label = if (onSpeaker) "ميكروفون عادي + مكبر" else "ميكروفون عادي",
             micOnly = true, disableCallEffects = true
         )
         val digitalLine = CaptureCandidate(
             CaptureKind.DIGITAL_LINE, SRC_VOICE_CALL, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = false,
+            usePcm = true, sampleRate = SAMPLE_RATE_PCM, enableAgc = false,
             label = "الخط المباشر", micOnly = false, disableCallEffects = false
         )
         val dualTrack = CaptureCandidate(
             CaptureKind.DUAL_DOWNLINK_MIC, SRC_VOICE_DOWNLINK, SRC_MIC,
-            usePcm = true, sampleRate = 16_000, enableAgc = false,
+            usePcm = true, sampleRate = SAMPLE_RATE_PCM, enableAgc = false,
             label = "خط + ميكروفون", micOnly = false, disableCallEffects = true
         )
         // Last resort: MediaRecorder microphone (effects not controllable;
@@ -139,12 +156,20 @@ object RecordingPlan {
             usePcm = false, sampleRate = 16_000, enableAgc = false,
             label = "ميكروفون", micOnly = true, disableCallEffects = false
         )
+        // Production default (v1.4.0, unchanged from v1.3.0 until the Lab
+        // evidence says otherwise): VOICE_RECOGNITION +
+        // MODE_IN_COMMUNICATION first (Cube candidate on speakerphone),
+        // then the MediaRecorder fallback. MIC/UNPROCESSED are skipped
+        // while the accessibility service is enabled.
         return when {
             onSpeaker && accessibilityArmed -> listOf(
-                cubeCandidate, recognitionMic, plainMic, digitalLine, dualTrack, mediaRecorderMic
+                cubeCandidate, recognitionMic, digitalLine, dualTrack, mediaRecorderMic
             )
             onSpeaker -> listOf(
                 recognitionMic, plainMic, digitalLine, dualTrack, mediaRecorderMic
+            )
+            accessibilityArmed -> listOf(
+                digitalLine, dualTrack, recognitionMic, mediaRecorderMic
             )
             else -> listOf(
                 digitalLine, dualTrack, recognitionMic, plainMic, mediaRecorderMic
@@ -164,4 +189,67 @@ object RecordingPlan {
             CaptureKind.DUAL_DOWNLINK_MIC -> primaryPeakAmplitude > 0
             else -> peakAmplitude > 0
         }
+
+    // -- Recording Lab profiles (v1.4.0, Claude spec) -----------------------
+    //
+    // Run 1 (accessibility service ON): A = VOICE_RECOGNITION with the
+    // audio mode untouched; B = VOICE_RECOGNITION + MODE_IN_COMMUNICATION;
+    // C = release our override with MODE_NORMAL, then run A again and
+    // verify the mode is back to IN_CALL during a call.
+    // Run 2 (accessibility service OFF): D = UNPROCESSED (only when the
+    // device property reports support) + MODE_IN_COMMUNICATION;
+    // E = MIC + MODE_IN_COMMUNICATION.
+    // A and B also run with no call as the loudspeaker baseline.
+
+    enum class LabAccessibility { ON, OFF }
+
+    data class LabProfile(
+        val id: String,
+        val source: Int,
+        val forceCommunicationMode: Boolean,
+        val releaseModeFirst: Boolean,
+        val accessibility: LabAccessibility,
+        val requiresUnprocessedProperty: Boolean,
+        val description: String
+    )
+
+    const val LAB_SAMPLE_RATE = 48_000
+    const val LAB_FALLBACK_RATE = 16_000
+    const val LAB_DURATION_MS = 20_000L
+
+    val LAB_PROFILES: List<LabProfile> = listOf(
+        LabProfile(
+            "A", SRC_VOICE_RECOGNITION,
+            forceCommunicationMode = false, releaseModeFirst = false,
+            accessibility = LabAccessibility.ON, requiresUnprocessedProperty = false,
+            description = "VOICE_RECOGNITION بدون لمس وضع الصوت"
+        ),
+        LabProfile(
+            "B", SRC_VOICE_RECOGNITION,
+            forceCommunicationMode = true, releaseModeFirst = false,
+            accessibility = LabAccessibility.ON, requiresUnprocessedProperty = false,
+            description = "VOICE_RECOGNITION + MODE_IN_COMMUNICATION"
+        ),
+        LabProfile(
+            "C", SRC_VOICE_RECOGNITION,
+            forceCommunicationMode = false, releaseModeFirst = true,
+            accessibility = LabAccessibility.ON, requiresUnprocessedProperty = false,
+            description = "تحرير MODE_NORMAL ثم A مرة أخرى"
+        ),
+        LabProfile(
+            "D", SRC_UNPROCESSED,
+            forceCommunicationMode = true, releaseModeFirst = false,
+            accessibility = LabAccessibility.OFF, requiresUnprocessedProperty = true,
+            description = "UNPROCESSED + MODE_IN_COMMUNICATION"
+        ),
+        LabProfile(
+            "E", SRC_MIC,
+            forceCommunicationMode = true, releaseModeFirst = false,
+            accessibility = LabAccessibility.OFF, requiresUnprocessedProperty = false,
+            description = "MIC + MODE_IN_COMMUNICATION"
+        )
+    )
+
+
+    fun labProfile(id: String): LabProfile? = LAB_PROFILES.firstOrNull { it.id == id }
 }

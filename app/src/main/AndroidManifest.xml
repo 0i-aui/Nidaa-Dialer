@@ -87,6 +87,14 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <!-- Recording Lab (v1.4.0): diagnostic screen for A/B/C/D/E
+             capture profiles. Internal only; opened from diagnostics. -->
+        <activity
+            android:name=".RecordingLabActivity"
+            android:exported="false"
+            android:label="Recording Lab"
+            android:screenOrientation="portrait" />
+
         <!-- exported=true with BIND_INCALL_SERVICE is the documented
              registration; without exported, Telecom cannot bind on
              Android 10 and falls back to the built-in dialer

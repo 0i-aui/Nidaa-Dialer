@@ -1154,6 +1154,17 @@ class InCallActivity : Activity() {
                 val amp = CallRecorder.sampleAmplitude(this)
                 val recTime = CallDuration.format(CallRecorder.elapsedMillis())
                 when {
+                    CallRecorder.mutedWarning -> {
+                        recordingStatusText.text = "⚠ التسجيل مكتوم • $recTime"
+                        recordingStatusText.setTextColor(color(R.color.warning_amber))
+                        recordingPill.background = UiKit.rounded(
+                            this,
+                            color(R.color.warning_container),
+                            18f,
+                            color(R.color.warning_amber),
+                            1f
+                        )
+                    }
                     CallRecorder.silenceWarning -> {
                         recordingStatusText.text = "⚠ لا يُلتقط صوت (صفر) • $recTime"
                         recordingStatusText.setTextColor(color(R.color.warning_amber))
@@ -1205,7 +1216,8 @@ class InCallActivity : Activity() {
                     }
                 }
             } else if (!CallRecorder.lastError.isNullOrEmpty()) {
-                val warn = CallRecorder.silenceWarning || CallRecorder.downlinkSilentWarning
+                val warn = CallRecorder.silenceWarning || CallRecorder.downlinkSilentWarning ||
+                    CallRecorder.mutedWarning
                 recordingStatusText.maxLines = 2
                 recordingStatusText.text = CallRecorder.lastError
                 recordingStatusText.setTextColor(

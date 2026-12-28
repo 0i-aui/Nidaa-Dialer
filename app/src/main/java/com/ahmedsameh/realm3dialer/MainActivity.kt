@@ -1594,11 +1594,14 @@ class MainActivity : Activity() {
         }
         recorderCard.addView(autoSpeakerSwitch)
         recorderCard.addView(bodyText(
-            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. على Android 10 يُمنع تسجيل الخط المباشر رقميًا على التطبيقات العادية، فالتطبيق يجرّب المصادر بالترتيب ويتحقق من وجود صوت فعلي ثم يرجع للميكروفون عند الصمت — مع وسم صريح «ميكروفون فقط» وتنبيه عند الصمت التام، ولا يدّعي تسجيل الطرفين إلا إذا ثبت صوت الخط فعليًا. عند تشغيل المكبر يبدأ التسجيل بالميكروفون مباشرة مع إيقاف مؤثرات إلغاء الصدى والكتم التابعة للنظام على جلسة التسجيل حتى لا يحذف النظام صوت الطرف الآخر كأنه صدى، وخيار «تشغيل المكبر تلقائيًا» يُطبَّق قبل بدء التسجيل. جودة التقاط صوت الطرف الآخر عبر المكبر تعتمد على قوة السماعة وقرب الهاتف من الفم، وقد تضعف مع سماعات البلوتوث أو السلكية. وضع Cube Helper يحتاج تفعيل «مساعد التسجيل» في إعدادات إمكانية الوصول ولا يقرأ محتوى الشاشة أبدًا. من v1.3.0، عند تفعيل Cube Helper وتشغيل المكبر يجرّب التطبيق أولًا وصفة Cube ACR نفسها: مصدر VOICE_RECOGNITION مع فرض وضع الاتصال الداخلي (MODE_IN_COMMUNICATION) قبل فتح التسجيل وإعادته بعدها — وهو المسار الذي يسمح به Android 10 لخدمات الوصول أثناء المكالمة — فإن بقي صامتًا أُلغي وعاد للترتيب الاحتياطي والتسمية الصادقة نفسها. اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
+            "التسجيل محلي وبمؤشر ظاهر دائمًا. طريقة العمل وقيودها موضّحة في صفحة «اعرف اكتر»."
         ).apply {
             textSize = 12.5f
             setTextColor(color(R.color.on_surface_variant))
             setPadding(0, dp(2), 0, dp(6))
+        })
+        recorderCard.addView(actionButton("اعرف اكتر") {
+            showRecordingInfo()
         })
         recorderHelperButton = actionButton("") {
             try {
@@ -1691,6 +1694,9 @@ class MainActivity : Activity() {
         // Diagnostics section
         val diagCard = elevatedCard()
         diagCard.addView(sectionHeader("التشخيص والنظام", R.drawable.ic_shield, R.color.warning_amber, R.color.warning_container))
+        diagCard.addView(actionButton("مختبر التسجيل (Recording Lab)") {
+            startActivity(Intent(this@MainActivity, RecordingLabActivity::class.java))
+        })
         diagCard.addView(actionButton("عرض / إخفاء التشخيص") {
             val showing = diagnosticsText.visibility == View.VISIBLE
             diagnosticsText.visibility = if (showing) View.GONE else View.VISIBLE
@@ -3751,6 +3757,40 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Short in-app explanation replacing the former long settings paragraph
+     * (v1.4.0): what changed, how recording works, and its honest limits,
+     * with a shortcut to the GitHub release notes in the browser.
+     */
+    private fun showRecordingInfo() {
+        val text = "كيف يعمل التسجيل؟\n" +
+            "يجرّب التطبيق مصادر صوت مرتّبة ويتحقق بعد ثانيتين من وجود صوت فعلي؛ الصامت يُحذف ويُنتقل للتالي. عند المكبّر يبدأ بـVOICE_RECOGNITION (ومع Cube Helper مع MODE_IN_COMMUNICATION) لأن Android 10 يسمح به لخدمة الوصول أثناء المكالمة.\n\n" +
+            "ما الجديد في v1.4.0؟\n" +
+            "• التقاط خام 48kHz ثم حفظ AAC — بلا AGC أو محدّد صوت يرفع الصوت أو يضغطه.\n" +
+            "• مؤثرات AEC/NS/AGC تُعطَّل فقط إذا أدرجها النظام في إعدادات التسجيل الفعلية، ويُسجَّل ذلك في التشخيص.\n" +
+            "• وضع الصوت يُحرَّر بـMODE_NORMAL فقط — لا نستعيد وضعًا سابقًا ولا نطلب MODE_IN_CALL.\n" +
+            "• تنبيه «التسجيل مكتوم» إذا بلّغ النظام عن كتم عميل التسجيل أو وردت أصفار كاملة لأكثر من 3 ثوانٍ.\n" +
+            "• «مختبر التسجيل» في قسم التشخيص يقارن خمسة إعدادات (A–E) بسجلات NidaaRec لمعرفة سبب الكتم.\n\n" +
+            "القيود بصراحة:\n" +
+            "التسجيل عبر الميكروفون فقط في الغالب: صوت الطرف الآخر يُلتقط صوتيًا من السماعة/المكبّر، وقد يكتمه معالج الصدى في الهاردوير، وتضعف النتيجة مع السماعات. لا ندّعي تسجيل الطرفين إلا إذا أثبت مصدر خط رقمي صوتًا فعليًا غير صفري.\n\n" +
+            "اختبر الملف بعد كل تسجيل وبموافقة جميع الأطراف."
+        AlertDialog.Builder(this)
+            .setTitle("تسجيل المكالمات — اعرف اكتر")
+            .setMessage(text)
+            .setPositiveButton("ملاحظات إصدار v1.4.0") { _, _ ->
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/0i-aui/Realme3-Dialer/releases/tag/v1.4.0")
+                        )
+                    )
+                }.onFailure { showFeedback("تعذّر فتح ملاحظات الإصدار.") }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
     private fun diagnostics(): String {
         val roleManager = getSystemService(RoleManager::class.java)
         val telecomManager = getSystemService(TelecomManager::class.java)
@@ -3801,6 +3841,9 @@ class MainActivity : Activity() {
             (if (CallRecorder.activeForceCommunicationMode) "مفعّل" else "لا") +
             "، مؤثرات معطّلة=" + CallRecorder.activeEffectsDisabledCount +
             "، ميكروفون فقط=" + (if (CallRecorder.isMicOnlyFallback) "نعم" else "لا") +
+            "\nتسجيل مكتوم في آخر تسجيل=" + (if (CallRecorder.lastRecordingMuted) "نعم" else "لا") +
+            "\nNidaaRec (أحدث الأسطر):\n" +
+            RecordingDiagnostics.tail(15).ifEmpty { listOf("لا سجلات بعد — شغّل تسجيلًا أو افتح مختبر التسجيل") }.joinToString("\n") +
             "\nأحداث الجلسة: " +
             CallSession.diagnosticEvents().ifEmpty { listOf("لا أحداث بعد") }.joinToString("؛ ")
     }

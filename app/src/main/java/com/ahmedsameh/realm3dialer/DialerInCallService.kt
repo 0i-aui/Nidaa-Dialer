@@ -28,6 +28,11 @@ class DialerInCallService : InCallService() {
 
     override fun onDestroy() {
         demoteForeground()
+        // v1.4.0: release any recorder audio-mode override with
+        // MODE_NORMAL on service destroy (never restore a previous mode,
+        // never set MODE_IN_CALL). detachService also stops an active
+        // recording, which releases again idempotently.
+        CallRecorder.releaseModeOverride()
         CallSession.detachService(this)
         super.onDestroy()
     }
