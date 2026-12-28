@@ -39,6 +39,8 @@ class InCallActivity : Activity() {
     private lateinit var rootView: LinearLayout
     private lateinit var recordingPill: LinearLayout
     private lateinit var recordingStatusText: TextView
+    private lateinit var speakerHintBanner: LinearLayout
+    private lateinit var speakerHintText: TextView
     private lateinit var avatarHalo: View
     private lateinit var avatarBox: FrameLayout
     private lateinit var avatarImage: ImageView
@@ -184,18 +186,43 @@ class InCallActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setPadding(dp(16), 0, dp(16), 0)
             background = ambientBackground(ringing = false)
         }
         UiKit.applySystemBarPadding(
             rootView,
             applyTop = true,
             applyBottom = true,
-            extraTopDp = 12,
-            extraBottomDp = 12
+            extraTopDp = 8,
+            extraBottomDp = 10
         )
 
-        // Live recording pill (top)
+        // Scrollable middle stage so the bottom End/Answer dock can NEVER be clipped
+        // on compact screens (e.g. Realme 3 720x1520) or enlarged font scales.
+        val middleScroll = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val contentColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        middleScroll.addView(
+            contentColumn,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        rootView.addView(
+            middleScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        // Live recording pill (single-line, clean, top)
         recordingPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -203,33 +230,105 @@ class InCallActivity : Activity() {
             background = UiKit.rounded(
                 this@InCallActivity,
                 color(R.color.call_red_container),
-                20f,
+                18f,
                 color(R.color.call_red),
                 1f
             )
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
         }
         recordingStatusText = TextView(this).apply {
-            textSize = 13f
+            textSize = 12.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             setTextColor(color(R.color.call_red))
         }
         recordingPill.addView(recordingStatusText)
-        rootView.addView(
+        contentColumn.addView(
             recordingPill,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(6)
+            }
         )
 
-        rootView.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.35f))
+        // Honest Android 10 acoustic-recording hint with one-tap speakerphone toggle
+        speakerHintBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.warning_container),
+                16f,
+                color(R.color.warning_amber),
+                1f
+            )
+            setPadding(dp(12), dp(4), dp(6), dp(4))
+            visibility = View.GONE
+        }
+        speakerHintText = TextView(this).apply {
+            text = "ميكروفون فقط — فعّل المكبر لسماع الطرف الآخر"
+            textSize = 11.5f
+            maxLines = 2
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.warning_amber))
+        }
+        speakerHintBanner.addView(
+            speakerHintText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        val enableSpeakerBtn = TextView(this).apply {
+            text = "تشغيل المكبر"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.on_call_action))
+            background = UiKit.rippleRect(
+                this@InCallActivity,
+                color(R.color.warning_amber),
+                14f,
+                0x33FFFFFF
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = "تشغيل مكبر الصوت لتحسين تسجيل الطرف الآخر"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            }
+        }
+        speakerHintBanner.addView(
+            enableSpeakerBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
+        )
+        contentColumn.addView(
+            speakerHintBanner,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        )
 
-        // Pulsing halo + circular avatar
+        contentColumn.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.35f))
+
+        // Pulsing halo + circular avatar (proportioned cleanly for 720x1520 screens)
         val avatarStage = FrameLayout(this)
-        val haloSize = dp(140)
-        val avSize = dp(108)
+        val haloSize = dp(112)
+        val avSize = dp(88)
         avatarHalo = View(this).apply {
             background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
             alpha = 0.55f
@@ -238,7 +337,7 @@ class InCallActivity : Activity() {
 
         avatarBox = FrameLayout(this)
         avatarInitial = TextView(this).apply {
-            textSize = 44f
+            textSize = 36f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_call_action))
@@ -254,60 +353,60 @@ class InCallActivity : Activity() {
         avatarBox.addView(avatarInitial, FrameLayout.LayoutParams(avSize, avSize))
         avatarBox.addView(avatarImage, FrameLayout.LayoutParams(avSize, avSize))
         avatarStage.addView(avatarBox, FrameLayout.LayoutParams(avSize, avSize, Gravity.CENTER))
-        rootView.addView(avatarStage, LinearLayout.LayoutParams(haloSize, haloSize))
+        contentColumn.addView(avatarStage, LinearLayout.LayoutParams(haloSize, haloSize))
 
         callerText = TextView(this).apply {
-            textSize = 28f
+            textSize = 24f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(color(R.color.on_surface))
         }
-        rootView.addView(callerText, topMarginParams(18))
+        contentColumn.addView(callerText, topMarginParams(10))
 
         numberText = TextView(this).apply {
-            textSize = 15.5f
+            textSize = 14.5f
             typeface = UiKit.numeric(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(color(R.color.on_surface_variant))
         }
-        rootView.addView(numberText, topMarginParams(4))
+        contentColumn.addView(numberText, topMarginParams(2))
 
         stateText = TextView(this).apply {
-            textSize = 15.5f
+            textSize = 14.5f
             typeface = UiKit.arabic(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_surface_variant))
         }
-        rootView.addView(stateText, topMarginParams(8))
+        contentColumn.addView(stateText, topMarginParams(4))
 
         simBadge = TextView(this).apply {
-            textSize = 12f
+            textSize = 11.5f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             setTextColor(color(R.color.accent))
             background = UiKit.rounded(this@InCallActivity, color(R.color.accent_container), 12f)
             setPadding(dp(12), dp(3), dp(12), dp(3))
             visibility = View.GONE
         }
-        rootView.addView(
+        contentColumn.addView(
             simBadge,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(6) }
         )
 
         durationText = TextView(this).apply {
-            textSize = 21f
+            textSize = 20f
             typeface = UiKit.numeric(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(color(R.color.on_surface))
             contentDescription = "مدة المكالمة"
         }
-        rootView.addView(durationText, topMarginParams(8))
+        contentColumn.addView(durationText, topMarginParams(4))
 
         // Waiting / second call pill
         secondCallPill = LinearLayout(this).apply {
@@ -335,12 +434,12 @@ class InCallActivity : Activity() {
             setTextColor(color(R.color.accent))
         }
         secondCallPill.addView(secondCallText)
-        rootView.addView(
+        contentColumn.addView(
             secondCallPill,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            ).apply { topMargin = dp(8) }
         )
 
         // Conference merge button (shown only when active + held & mergeable)
@@ -379,24 +478,24 @@ class InCallActivity : Activity() {
                 setTextColor(color(R.color.call_green))
             })
         }
-        rootView.addView(
+        contentColumn.addView(
             mergeButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(48)
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(6) }
         )
 
-        rootView.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        contentColumn.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
         // DTMF keypad
         dtmfPanel = buildDtmfPanel().apply { visibility = View.GONE }
-        rootView.addView(
+        contentColumn.addView(
             dtmfPanel,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         )
 
         // Keep-screen-on chip (48dp touch height)
@@ -405,7 +504,7 @@ class InCallActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(16), dp(6), dp(16), dp(6))
             isClickable = true
             isFocusable = true
             UiMotion.pressFeedback(this)
@@ -423,16 +522,16 @@ class InCallActivity : Activity() {
             LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
         )
         keepScreenLabel = TextView(this).apply {
-            textSize = 13f
+            textSize = 12.5f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
         }
         keepScreenChip.addView(keepScreenLabel)
-        rootView.addView(
+        contentColumn.addView(
             keepScreenChip,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(48)
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(10) }
         )
 
         // 2x3 circular icon-tile control grid
@@ -475,25 +574,39 @@ class InCallActivity : Activity() {
                 gravity = Gravity.CENTER
             }
             tiles.forEach { tile ->
-                row.addView(tile.root, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(
+                    tile.root,
+                    LinearLayout.LayoutParams(dp(84), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = dp(6)
+                        marginEnd = dp(6)
+                    }
+                )
             }
             controlsGrid.addView(
                 row,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
+                ).apply { bottomMargin = dp(10) }
             )
         }
         addTileRow(listOf(muteTile, keypadTile, speakerTile))
         addTileRow(listOf(recordTile, holdTile, bluetoothTile))
-        rootView.addView(
+        contentColumn.addView(
             controlsGrid,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
+            ).apply { bottomMargin = dp(4) }
         )
+
+        // Pinned bottom action dock — ALWAYS visible above system navigation bar
+        val bottomDock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
 
         // Quick-reply reject-with-message chip during ringing
         quickReplyButton = LinearLayout(this).apply {
@@ -532,12 +645,12 @@ class InCallActivity : Activity() {
                 setTextColor(color(R.color.on_surface))
             })
         }
-        rootView.addView(
+        bottomDock.addView(
             quickReplyButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(48)
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         )
 
         // Upgraded swipe-to-answer pill
@@ -546,12 +659,12 @@ class InCallActivity : Activity() {
             onAnswer = { CallSession.answer() }
             onReject = { CallSession.rejectOrEnd() }
         }
-        rootView.addView(
+        bottomDock.addView(
             swipeView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(74)
-            ).apply { bottomMargin = dp(14) }
+                dp(68)
+            ).apply { bottomMargin = dp(10) }
         )
 
         // Accessible Answer / Reject / End buttons
@@ -597,7 +710,7 @@ class InCallActivity : Activity() {
         }
         actionRow.addView(
             answerButton,
-            LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginEnd = dp(8) }
+            LinearLayout.LayoutParams(0, dp(56), 1f).apply { marginEnd = dp(8) }
         )
 
         endButton = LinearLayout(this).apply {
@@ -636,9 +749,22 @@ class InCallActivity : Activity() {
         endButton.addView(endButtonLabel)
         actionRow.addView(
             endButton,
-            LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(8) }
+            LinearLayout.LayoutParams(0, dp(56), 1f).apply { marginStart = dp(8) }
         )
-        rootView.addView(actionRow)
+        bottomDock.addView(
+            actionRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        rootView.addView(
+            bottomDock,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
         return rootView
     }
 
@@ -646,10 +772,10 @@ class InCallActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         val circle = ImageButton(this).apply {
-            val size = dp(60)
+            val size = dp(56)
             minimumWidth = size
             minimumHeight = size
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -662,18 +788,19 @@ class InCallActivity : Activity() {
         }
         val labelView = TextView(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = 12f
             typeface = UiKit.arabic(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             setTextColor(color(R.color.on_surface_variant))
         }
-        root.addView(circle, LinearLayout.LayoutParams(dp(60), dp(60)))
+        root.addView(circle, LinearLayout.LayoutParams(dp(56), dp(56)))
         root.addView(
             labelView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(4) }
         )
         return ControlTile(root, circle, labelView, iconRes)
     }
@@ -729,7 +856,7 @@ class InCallActivity : Activity() {
                 }
                 row.addView(
                     key,
-                    LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                    LinearLayout.LayoutParams(0, dp(46), 1f).apply {
                         marginStart = dp(4)
                         marginEnd = dp(4)
                         topMargin = dp(3)
@@ -908,11 +1035,11 @@ class InCallActivity : Activity() {
         styleTile(keypadTile, dtmfVisible, "لوحة")
 
         val btSupported = audio?.supportedRouteMask?.and(CallAudioState.ROUTE_BLUETOOTH) != 0
-        bluetoothTile.root.visibility = if (btSupported) View.VISIBLE else View.INVISIBLE
+        bluetoothTile.root.visibility = if (btSupported) View.VISIBLE else View.GONE
         styleTile(bluetoothTile, audio?.route == CallAudioState.ROUTE_BLUETOOTH, "بلوتوث")
 
         val canHold = runCatching { details?.can(Call.Details.CAPABILITY_HOLD) == true }.getOrDefault(false)
-        holdTile.root.visibility = if (canHold) View.VISIBLE else View.INVISIBLE
+        holdTile.root.visibility = if (canHold) View.VISIBLE else View.GONE
         holdTile.label.text = if (call.state == Call.STATE_HOLDING) "استئناف" else "انتظار"
         styleTile(holdTile, call.state == Call.STATE_HOLDING, holdTile.label.text.toString())
 
@@ -1033,48 +1160,80 @@ class InCallActivity : Activity() {
     private fun updateDuration(call: Call) {
         if (!::durationText.isInitialized) return
         if (::recordingPill.isInitialized) {
+            val onSpeaker = CallSession.audioState?.route == CallAudioState.ROUTE_SPEAKER
             if (CallRecorder.isRecording) {
                 val amp = CallRecorder.sampleAmplitude(this)
                 val recTime = CallDuration.format(CallRecorder.elapsedMillis())
-                if (CallRecorder.silenceWarning) {
-                    recordingStatusText.text = "⚠ لا يُلتقط صوت (صفر) • $recTime"
-                    recordingStatusText.setTextColor(color(R.color.warning_amber))
-                    recordingPill.background = UiKit.rounded(
-                        this,
-                        color(R.color.warning_container),
-                        20f,
-                        color(R.color.warning_amber),
-                        1f
-                    )
-                } else {
-                    val levelDot = if (amp > 0) "●" else "○"
-                    val src = CallRecorder.activeSourceLabel?.let { " • $it" } ?: ""
-                    recordingStatusText.text = "$levelDot جاري التسجيل  $recTime$src"
-                    recordingStatusText.setTextColor(color(R.color.call_red))
-                    recordingPill.background = UiKit.rounded(
-                        this,
-                        color(R.color.call_red_container),
-                        20f,
-                        color(R.color.call_red),
-                        1f
-                    )
+                when {
+                    CallRecorder.silenceWarning -> {
+                        recordingStatusText.text = "⚠ لا يُلتقط صوت (صفر) • $recTime"
+                        recordingStatusText.setTextColor(color(R.color.warning_amber))
+                        recordingPill.background = UiKit.rounded(
+                            this,
+                            color(R.color.warning_container),
+                            18f,
+                            color(R.color.warning_amber),
+                            1f
+                        )
+                    }
+                    CallRecorder.downlinkSilentWarning -> {
+                        recordingStatusText.text = "⚠ صوت الطرف الآخر صامت • $recTime"
+                        recordingStatusText.setTextColor(color(R.color.warning_amber))
+                        recordingPill.background = UiKit.rounded(
+                            this,
+                            color(R.color.warning_container),
+                            18f,
+                            color(R.color.warning_amber),
+                            1f
+                        )
+                    }
+                    else -> {
+                        val levelDot = if (amp > 0) "●" else "○"
+                        val src = CallRecorder.activeSourceLabel?.let { " • $it" } ?: ""
+                        recordingStatusText.text = "$levelDot تسجيل  $recTime$src"
+                        recordingStatusText.setTextColor(color(R.color.call_red))
+                        recordingPill.background = UiKit.rounded(
+                            this,
+                            color(R.color.call_red_container),
+                            18f,
+                            color(R.color.call_red),
+                            1f
+                        )
+                    }
                 }
+                recordingStatusText.maxLines = 1
                 recordingPill.visibility = View.VISIBLE
+                if (::speakerHintBanner.isInitialized) {
+                    val showSpeakerHint = !onSpeaker &&
+                        (CallRecorder.isMicOnlyFallback || CallRecorder.downlinkSilentWarning)
+                    speakerHintBanner.visibility = if (showSpeakerHint) View.VISIBLE else View.GONE
+                    if (showSpeakerHint) {
+                        speakerHintText.text = if (CallRecorder.downlinkSilentWarning) {
+                            "خط المكالمة صامت — فعّل المكبر لالتقاط الطرف الآخر"
+                        } else {
+                            "ميكروفون فقط — فعّل المكبر لسماع الطرف الآخر"
+                        }
+                    }
+                }
             } else if (!CallRecorder.lastError.isNullOrEmpty()) {
+                val warn = CallRecorder.silenceWarning || CallRecorder.downlinkSilentWarning
+                recordingStatusText.maxLines = 2
                 recordingStatusText.text = CallRecorder.lastError
                 recordingStatusText.setTextColor(
-                    color(if (CallRecorder.silenceWarning) R.color.warning_amber else R.color.on_surface_variant)
+                    color(if (warn) R.color.warning_amber else R.color.on_surface_variant)
                 )
                 recordingPill.background = UiKit.rounded(
                     this,
-                    color(if (CallRecorder.silenceWarning) R.color.warning_container else R.color.surface_variant),
-                    20f,
-                    color(if (CallRecorder.silenceWarning) R.color.warning_amber else R.color.stroke_subtle),
+                    color(if (warn) R.color.warning_container else R.color.surface_variant),
+                    18f,
+                    color(if (warn) R.color.warning_amber else R.color.stroke_subtle),
                     1f
                 )
                 recordingPill.visibility = View.VISIBLE
+                if (::speakerHintBanner.isInitialized) speakerHintBanner.visibility = View.GONE
             } else {
                 recordingPill.visibility = View.GONE
+                if (::speakerHintBanner.isInitialized) speakerHintBanner.visibility = View.GONE
             }
         }
         val connectTime = call.details?.connectTimeMillis ?: 0L

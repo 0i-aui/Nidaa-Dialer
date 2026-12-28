@@ -181,7 +181,12 @@ object CallNotification {
             " • إذن ملء الشاشة مغلق"
         } else ""
         val recSuffix = if (CallRecorder.isRecording && call.state == Call.STATE_ACTIVE) {
-            if (CallRecorder.silenceWarning) " • تنبيه: التسجيل صامت" else " • جاري التسجيل"
+            when {
+                CallRecorder.silenceWarning -> " • تنبيه: التسجيل صامت"
+                CallRecorder.downlinkSilentWarning -> " • تنبيه: صوت الطرف الآخر صامت"
+                CallRecorder.isMicOnlyFallback -> " • تسجيل (ميكروفون فقط)"
+                else -> " • جاري التسجيل"
+            }
         } else ""
         val text = (if (simLabel != null) "$stateLine • $simLabel" else stateLine) +
             recSuffix + fsiDeniedHint

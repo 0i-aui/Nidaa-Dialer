@@ -44,6 +44,8 @@ class AudioPcmRecorder(
 
     @Volatile var peakAmplitude: Int = 0
         private set
+    @Volatile var primaryPeakAmplitude: Int = 0
+        private set
     @Volatile var liveLevel: Float = 0f
         private set
     @Volatile var lastWriteBytes: Long = 0L
@@ -87,6 +89,7 @@ class AudioPcmRecorder(
         running.set(true)
         paused.set(false)
         peakAmplitude = 0
+        primaryPeakAmplitude = 0
         liveLevel = 0f
         lastWriteBytes = 0L
 
@@ -125,10 +128,13 @@ class AudioPcmRecorder(
                     // Measure frame peak / RMS before boosting
                     var sumSq = 0.0
                     var framePeak = 0
+                    var framePrimaryPeak = 0
                     for (i in 0 until count) {
                         val s1 = buf1[i].toInt()
+                        val a1 = abs(s1)
+                        if (a1 > framePrimaryPeak) framePrimaryPeak = a1
                         val mixed = if (buf2 != null && i < read2) {
-                            // Dual-track mix: emphasize downlink slightly
+                            // Dual-track mix: keep both sides audible cleanly
                             ((s1 * 0.9f) + (buf2[i].toInt() * 0.9f)).toInt()
                                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                         } else s1
@@ -137,6 +143,7 @@ class AudioPcmRecorder(
                         if (a > framePeak) framePeak = a
                         sumSq += mixed.toDouble() * mixed.toDouble()
                     }
+                    if (framePrimaryPeak > primaryPeakAmplitude) primaryPeakAmplitude = framePrimaryPeak
                     if (framePeak > peakAmplitude) peakAmplitude = framePeak
                     val rms = sqrt(sumSq / count).toFloat()
                     liveLevel = (rms / 6000f).coerceIn(0f, 1f)

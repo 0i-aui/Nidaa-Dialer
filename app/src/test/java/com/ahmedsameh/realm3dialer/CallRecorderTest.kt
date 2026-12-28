@@ -34,9 +34,20 @@ class CallRecorderTest {
             CallRecorder.extractNumberFromFileName("call_20261226_210800_+201001234567.m4a")
         )
         assertEquals(
+            "+201001234567",
+            CallRecorder.extractNumberFromFileName("call_20261226_210800_+201001234567.wav")
+        )
+        assertEquals(
             null,
             CallRecorder.extractNumberFromFileName("call_20261226_210800_unknown.m4a")
         )
         assertEquals(null, CallRecorder.extractNumberFromFileName("other.m4a"))
+    }
+
+    @Test
+    fun buildsSafeWavFileName() {
+        val name = CallRecorder.buildFileName("+20 100-123-4567", 1_700_000_000_000L, "wav")
+        assertTrue(name.startsWith("call_"))
+        assertTrue(name.endsWith("_+201001234567.wav"))
     }
 }

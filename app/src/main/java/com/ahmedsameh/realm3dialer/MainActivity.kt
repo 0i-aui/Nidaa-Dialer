@@ -886,21 +886,39 @@ class MainActivity : Activity() {
                     text = digit
                     textSize = 26f
                     typeface = UiKit.numeric(this@MainActivity, bold = true)
+                    gravity = Gravity.CENTER
+                    textAlignment = View.TEXT_ALIGNMENT_CENTER
                     setTextColor(color(R.color.on_surface))
                     includeFontPadding = false
                 }
-                key.addView(digitView)
-                if (letters.isNotEmpty()) {
-                    val subView = TextView(this).apply {
-                        text = letters
-                        textSize = 10f
-                        typeface = UiKit.numeric(this@MainActivity, bold = true)
-                        letterSpacing = 0.08f
-                        setTextColor(color(R.color.on_surface_variant))
-                        includeFontPadding = false
-                    }
-                    key.addView(subView)
+                key.addView(
+                    digitView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                )
+                val subView = TextView(this).apply {
+                    text = letters.ifEmpty { " " }
+                    textSize = 10f
+                    typeface = UiKit.numeric(this@MainActivity, bold = true)
+                    letterSpacing = 0.08f
+                    gravity = Gravity.CENTER
+                    textAlignment = View.TEXT_ALIGNMENT_CENTER
+                    setTextColor(color(R.color.on_surface_variant))
+                    includeFontPadding = false
+                    visibility = if (letters.isNotEmpty()) View.VISIBLE else View.INVISIBLE
                 }
+                key.addView(
+                    subView,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        topMargin = dp(2)
+                    }
+                )
                 row.addView(
                     key,
                     LinearLayout.LayoutParams(0, dp(68), 1f).apply {
@@ -1666,7 +1684,7 @@ class MainActivity : Activity() {
                 this, "$packageName.fileprovider", rec.file!!
             )
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/mp4"
+                type = if (rec.isWav) "audio/wav" else "audio/mp4"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
