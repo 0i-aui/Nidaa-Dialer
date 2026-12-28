@@ -20,8 +20,8 @@ android {
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 19
-        versionName = "1.4.0"
+        versionCode = 20
+        versionName = "1.5.0"
     }
 
     // Dedicated signing key, rotated once after the first key and its

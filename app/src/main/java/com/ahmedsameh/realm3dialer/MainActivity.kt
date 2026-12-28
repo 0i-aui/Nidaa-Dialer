@@ -107,6 +107,9 @@ class MainActivity : Activity() {
     private lateinit var autoSpeakerSwitch: Switch
     private lateinit var lockRecordingsSwitch: Switch
     private lateinit var clipboardSuggestionSwitch: Switch
+    private lateinit var dialStyleButton: Button
+    private lateinit var classicKeypadView: LinearLayout
+    private lateinit var rotaryDialContainer: LinearLayout
     private lateinit var recorderHelperButton: Button
     private lateinit var recordingFolderButton: Button
     private lateinit var recordingsHeader: TextView
@@ -279,6 +282,10 @@ class MainActivity : Activity() {
         if (::themeButton.isInitialized) {
             themeButton.text = "لون التطبيق: ${MainDialogs.themeLabel(prefs.accentTheme)}"
         }
+        if (::dialStyleButton.isInitialized) {
+            dialStyleButton.text = dialStyleLabel()
+        }
+        applyDialStyle()
         if (::recorderHelperButton.isInitialized) {
             refreshRecorderHelperButton()
         }
@@ -952,6 +959,15 @@ class MainActivity : Activity() {
             }
         )
 
+        // Keypad holder: classic 3x4 grid or analog rotary disc (one is visible)
+        val keysHolder = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        classicKeypadView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        keysHolder.addView(classicKeypadView)
+
         // Tactile 3x4 keypad
         val keys = listOf(
             "1" to "", "2" to "ABC", "3" to "DEF",
@@ -1045,8 +1061,64 @@ class MainActivity : Activity() {
                     }
                 )
             }
-            column.addView(row)
+            classicKeypadView.addView(row)
         }
+
+        // Analog rotary dial (opt-in): painted metal disc with real digit
+        // buttons; a tap always enters the digit, long-press 0 enters "+".
+        rotaryDialContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        rotaryDialContainer.addView(
+            RotaryDialPadView(this) { digit -> appendDigit(digit) },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(330)
+            ).apply { topMargin = dp(4) }
+        )
+        val rotaryExtraRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        listOf("*" to "نجمة", "#" to "علامة شباك", "+" to "علامة زائد").forEach { (symbol, label) ->
+            val symbolKey = TextView(this).apply {
+                text = symbol
+                textSize = 24f
+                typeface = UiKit.numeric(this@MainActivity, bold = true)
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                setTextColor(color(R.color.on_surface))
+                isClickable = true
+                isFocusable = true
+                background = UiKit.rippleRect(
+                    this@MainActivity,
+                    color(R.color.surface_elevated),
+                    24f,
+                    color(R.color.accent_ripple),
+                    color(R.color.stroke_subtle),
+                    1f
+                )
+                contentDescription = label
+                UiMotion.pressFeedback(this)
+                setOnClickListener {
+                    UiKit.tapHaptic(it)
+                    appendDigit(symbol)
+                }
+            }
+            rotaryExtraRow.addView(
+                symbolKey,
+                LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    marginStart = dp(5)
+                    marginEnd = dp(5)
+                    topMargin = dp(6)
+                    bottomMargin = dp(5)
+                }
+            )
+        }
+        rotaryDialContainer.addView(rotaryExtraRow)
+        keysHolder.addView(rotaryDialContainer)
+        column.addView(keysHolder)
+        applyDialStyle()
 
         // Bottom call + backspace row
         val callRow = LinearLayout(this).apply {
@@ -1149,6 +1221,17 @@ class MainActivity : Activity() {
         numberInput.append(digit)
         numberInput.setSelection(numberInput.text.length)
         UiMotion.pop(numberInput)
+    }
+
+    private fun dialStyleLabel(): String =
+        if (prefs.dialStyleAnalog) "شكل لوحة الاتصال: قرص دوّار Analog"
+        else "شكل لوحة الاتصال: كلاسيكي"
+
+    private fun applyDialStyle() {
+        if (!::classicKeypadView.isInitialized || !::rotaryDialContainer.isInitialized) return
+        val analog = prefs.dialStyleAnalog
+        classicKeypadView.visibility = if (analog) View.GONE else View.VISIBLE
+        rotaryDialContainer.visibility = if (analog) View.VISIBLE else View.GONE
     }
 
     private fun placeCallFromPad() {
@@ -1447,6 +1530,16 @@ class MainActivity : Activity() {
             }
         }
         dialpadCard.addView(clipboardSuggestionSwitch)
+        dialStyleButton = actionButton(dialStyleLabel()) {
+            prefs.dialStyleAnalog = !prefs.dialStyleAnalog
+            dialStyleButton.text = dialStyleLabel()
+            applyDialStyle()
+            showFeedback(
+                if (prefs.dialStyleAnalog) "تم تفعيل قرص الاتصال الدوّار Analog."
+                else "تم الرجوع لشكل لوحة الاتصال الكلاسيكي."
+            )
+        }
+        dialpadCard.addView(dialStyleButton)
         dialpadCard.addView(bodyText(
             "عند فتح لوحة الاتصال وكانت الحافظة تحتوي رقم هاتف، يظهر اقتراح للصقه بضغطة واحدة. لا يُلصق شيء تلقائيًا أبدًا، ولا يُحفظ محتوى الحافظة أو يُسجَّل؛ القراءة تتم فقط أثناء فتح اللوحة والتطبيق في المقدمة."
         ).apply {

@@ -84,6 +84,15 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_CLIPBOARD_SUGGESTION, true)
         set(value) { prefs.edit().putBoolean(KEY_CLIPBOARD_SUGGESTION, value).apply() }
 
+    /** Dialpad shape: classic grid (default) or analog rotary disc. */
+    var dialStyle: Int
+        get() = prefs.getInt(KEY_DIAL_STYLE, DIAL_STYLE_CLASSIC)
+        set(value) { prefs.edit().putInt(KEY_DIAL_STYLE, value).apply() }
+
+    var dialStyleAnalog: Boolean
+        get() = dialStyle == DIAL_STYLE_ANALOG
+        set(value) { dialStyle = if (value) DIAL_STYLE_ANALOG else DIAL_STYLE_CLASSIC }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -95,7 +104,8 @@ class DialPrefs(context: Context) {
         KEY_AUTO_RECORD to autoRecordCalls.toString(),
         KEY_CUBE_HELPER_MODE to cubeHelperModeEnabled.toString(),
         KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString(),
-        KEY_CLIPBOARD_SUGGESTION to clipboardSuggestionEnabled.toString()
+        KEY_CLIPBOARD_SUGGESTION to clipboardSuggestionEnabled.toString(),
+        KEY_DIAL_STYLE to dialStyle.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -130,6 +140,9 @@ class DialPrefs(context: Context) {
         values[KEY_CLIPBOARD_SUGGESTION]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_CLIPBOARD_SUGGESTION, it)
         }
+        values[KEY_DIAL_STYLE]?.toIntOrNull()?.takeIf { it in 0..1 }?.let {
+            editor.putInt(KEY_DIAL_STYLE, it)
+        }
         editor.apply()
     }
 
@@ -137,6 +150,9 @@ class DialPrefs(context: Context) {
         const val ANNOUNCE_OFF = 0
         const val ANNOUNCE_HEADSET_ONLY = 1
         const val ANNOUNCE_ALWAYS = 2
+
+        const val DIAL_STYLE_CLASSIC = 0
+        const val DIAL_STYLE_ANALOG = 1
 
         const val THEME_SAPPHIRE = 0
         const val THEME_EMERALD = 1
@@ -156,5 +172,6 @@ class DialPrefs(context: Context) {
         private const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
         private const val KEY_AUTO_SPEAKER_ON_RECORD = "auto_speaker_on_record"
         private const val KEY_CLIPBOARD_SUGGESTION = "clipboard_suggestion_enabled"
+        private const val KEY_DIAL_STYLE = "dial_style"
     }
 }
