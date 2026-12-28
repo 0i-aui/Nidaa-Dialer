@@ -51,6 +51,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -109,7 +110,14 @@ class MainActivity : Activity() {
     private lateinit var recorderHelperButton: Button
     private lateinit var recordingFolderButton: Button
     private lateinit var recordingsHeader: TextView
-    private lateinit var recordingsContainer: LinearLayout
+
+    // Recordings tab (own panel since v1.3.0; the More tab keeps only a
+    // summary + the lock toggle). The list itself lives here.
+    private lateinit var recordingsTabContainer: LinearLayout
+    private lateinit var recordingsTabHeader: TextView
+    private lateinit var recordingsSearchInput: EditText
+    private var allRecordings: List<CallRecorder.RecordingFile> = emptyList()
+    private var recordingsSearchQuery: String = ""
 
     // Navigation & panels
     private val panels = mutableMapOf<Int, View>()
@@ -283,7 +291,7 @@ class MainActivity : Activity() {
         }
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
-        if (activeTab == TAB_MORE) refreshRecordings()
+        if (activeTab == TAB_MORE || activeTab == TAB_RECORDINGS) refreshRecordings()
     }
 
     override fun onStop() {
@@ -308,7 +316,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when (activeTab) {
             TAB_CONTACT_DETAIL -> showTab(TAB_CONTACTS)
-            TAB_RECENTS, TAB_CONTACTS, TAB_MORE -> showTab(TAB_DIALPAD)
+            TAB_RECENTS, TAB_CONTACTS, TAB_MORE, TAB_RECORDINGS -> showTab(TAB_DIALPAD)
             else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
     }
@@ -379,6 +387,7 @@ class MainActivity : Activity() {
         panels[TAB_RECENTS] = buildRecentsPanel()
         panels[TAB_CONTACTS] = buildContactsPanel()
         panels[TAB_MORE] = buildMorePanel()
+        panels[TAB_RECORDINGS] = buildRecordingsPanel()
         panels[TAB_CONTACT_DETAIL] = buildContactDetailPanel()
         panels.values.forEach { panel ->
             panel.visibility = View.GONE
@@ -480,6 +489,7 @@ class MainActivity : Activity() {
             Triple(TAB_DIALPAD, "المفاتيح", R.drawable.ic_tab_keypad),
             Triple(TAB_RECENTS, "الأخيرة", R.drawable.ic_tab_recents),
             Triple(TAB_CONTACTS, "الأسماء", R.drawable.ic_tab_contacts),
+            Triple(TAB_RECORDINGS, "التسجيلات", R.drawable.ic_tab_recordings),
             Triple(TAB_MORE, "المزيد", R.drawable.ic_tab_more)
         )
         tabs.forEach { (tab, label, iconRes) ->
@@ -570,6 +580,7 @@ class MainActivity : Activity() {
         titleText.text = when (tab) {
             TAB_RECENTS -> "الأخيرة"
             TAB_CONTACTS -> "جهات الاتصال"
+            TAB_RECORDINGS -> "التسجيلات"
             TAB_MORE -> "المزيد"
             TAB_CONTACT_DETAIL -> "جهة الاتصال"
             else -> "الهاتف"
@@ -578,6 +589,7 @@ class MainActivity : Activity() {
         when (tab) {
             TAB_RECENTS -> loadRecents()
             TAB_CONTACTS -> loadContacts()
+            TAB_RECORDINGS -> refreshRecordings()
             TAB_MORE -> refreshRecordings()
             TAB_DIALPAD -> maybeOfferClipboardNumber()
             else -> hideClipboardPill()
@@ -589,6 +601,7 @@ class MainActivity : Activity() {
         val text = when (activeTab) {
             TAB_RECENTS -> if (allRecentRows.isNotEmpty()) "${allRecentRows.size} مكالمة" else ""
             TAB_CONTACTS -> if (allContacts.isNotEmpty()) "${allContacts.size} جهة اتصال" else ""
+            TAB_RECORDINGS -> if (allRecordings.isNotEmpty()) "${allRecordings.size} تسجيل" else ""
             TAB_DIALPAD -> selectedSim?.let { "الشريحة الافتراضية: ${it.label}" } ?: ""
             else -> ""
         }
@@ -1261,7 +1274,88 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------
-    // More: Settings, Recorder, Recordings, Diagnostics, About
+    // Recordings: dedicated bottom-nav tab (v1.3.0) — every saved recording
+    // with its resolved name, date, duration, size and storage source.
+    // ------------------------------------------------------------------
+
+    private fun buildRecordingsPanel(): View {
+        val scroll = ScrollView(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isFillViewport = true
+        }
+        collapsing(scroll)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(16), dp(10), dp(16), dp(24))
+        }
+        scroll.addView(column)
+
+        val headRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        headRow.addView(
+            iconBadge(R.drawable.ic_tab_recordings, R.color.accent, R.color.accent_container, 36),
+            LinearLayout.LayoutParams(dp(36), dp(36))
+        )
+        recordingsTabHeader = TextView(this).apply {
+            text = "التسجيلات"
+            textSize = 16.5f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.on_surface))
+        }
+        headRow.addView(
+            recordingsTabHeader,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            }
+        )
+        column.addView(headRow)
+
+        recordingsSearchInput = EditText(this).apply {
+            hint = "ابحث بالاسم أو الرقم أو المصدر…"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            setHintTextColor(color(R.color.on_surface_variant))
+            isSingleLine = true
+            background = UiKit.rounded(this@MainActivity, color(R.color.surface_variant), 14f)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {
+                    recordingsSearchQuery = text?.toString().orEmpty()
+                    if (::recordingsTabContainer.isInitialized) renderRecordings(allRecordings)
+                }
+                override fun afterTextChanged(text: Editable?) = Unit
+            })
+        }
+        column.addView(
+            recordingsSearchInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        )
+
+        recordingsTabContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        column.addView(
+            recordingsTabContainer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
+        return scroll
+    }
+
+    // More: Settings, Recorder, Diagnostics, About (recordings list moved
+    // to its own tab in v1.3.0; this panel keeps a summary + lock toggle)
     // ------------------------------------------------------------------
 
     private fun buildMorePanel(): View {
@@ -1500,7 +1594,7 @@ class MainActivity : Activity() {
         }
         recorderCard.addView(autoSpeakerSwitch)
         recorderCard.addView(bodyText(
-            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. على Android 10 يُمنع تسجيل الخط المباشر رقميًا على التطبيقات العادية، فالتطبيق يجرّب المصادر بالترتيب ويتحقق من وجود صوت فعلي ثم يرجع للميكروفون عند الصمت — مع وسم صريح «ميكروفون فقط» وتنبيه عند الصمت التام، ولا يدّعي تسجيل الطرفين إلا إذا ثبت صوت الخط فعليًا. عند تشغيل المكبر يبدأ التسجيل بالميكروفون مباشرة مع إيقاف مؤثرات إلغاء الصدى والكتم التابعة للنظام على جلسة التسجيل حتى لا يحذف النظام صوت الطرف الآخر كأنه صدى، وخيار «تشغيل المكبر تلقائيًا» يُطبَّق قبل بدء التسجيل. جودة التقاط صوت الطرف الآخر عبر المكبر تعتمد على قوة السماعة وقرب الهاتف من الفم، وقد تضعف مع سماعات البلوتوث أو السلكية. وضع Cube Helper يحتاج تفعيل «مساعد التسجيل» في إعدادات إمكانية الوصول ولا يقرأ محتوى الشاشة أبدًا. اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
+            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. على Android 10 يُمنع تسجيل الخط المباشر رقميًا على التطبيقات العادية، فالتطبيق يجرّب المصادر بالترتيب ويتحقق من وجود صوت فعلي ثم يرجع للميكروفون عند الصمت — مع وسم صريح «ميكروفون فقط» وتنبيه عند الصمت التام، ولا يدّعي تسجيل الطرفين إلا إذا ثبت صوت الخط فعليًا. عند تشغيل المكبر يبدأ التسجيل بالميكروفون مباشرة مع إيقاف مؤثرات إلغاء الصدى والكتم التابعة للنظام على جلسة التسجيل حتى لا يحذف النظام صوت الطرف الآخر كأنه صدى، وخيار «تشغيل المكبر تلقائيًا» يُطبَّق قبل بدء التسجيل. جودة التقاط صوت الطرف الآخر عبر المكبر تعتمد على قوة السماعة وقرب الهاتف من الفم، وقد تضعف مع سماعات البلوتوث أو السلكية. وضع Cube Helper يحتاج تفعيل «مساعد التسجيل» في إعدادات إمكانية الوصول ولا يقرأ محتوى الشاشة أبدًا. من v1.3.0، عند تفعيل Cube Helper وتشغيل المكبر يجرّب التطبيق أولًا وصفة Cube ACR نفسها: مصدر VOICE_RECOGNITION مع فرض وضع الاتصال الداخلي (MODE_IN_COMMUNICATION) قبل فتح التسجيل وإعادته بعدها — وهو المسار الذي يسمح به Android 10 لخدمات الوصول أثناء المكالمة — فإن بقي صامتًا أُلغي وعاد للترتيب الاحتياطي والتسمية الصادقة نفسها. اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
         ).apply {
             textSize = 12.5f
             setTextColor(color(R.color.on_surface_variant))
@@ -1582,11 +1676,16 @@ class MainActivity : Activity() {
         }
         // The lock toggle itself lives in the privacy card above.
         privacyCard.addView(lockRecordingsSwitch)
-        recordingsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
-        recordingsCard.addView(recordingsContainer)
+        recordingsCard.addView(actionButton("فتح تبويب «التسجيلات»") {
+            showTab(TAB_RECORDINGS)
+        })
+        recordingsCard.addView(bodyText(
+            "كل التسجيلات المحفوظة بالاسم والتاريخ والمدة والحجم والمصدر، مع بحث وتشغيل ومشاركة وإعادة تسمية وحذف — في تبويب «التسجيلات» أسفل الشاشة."
+        ).apply {
+            textSize = 12.5f
+            setTextColor(color(R.color.on_surface_variant))
+            setPadding(0, dp(2), 0, dp(4))
+        })
         column.addView(recordingsCard)
 
         // Diagnostics section
@@ -1669,17 +1768,25 @@ class MainActivity : Activity() {
 
     /** Loads recordings off the main thread so SAF DocumentFile IPC never freezes UI. */
     private fun refreshRecordings() {
-        if (!::recordingsContainer.isInitialized) return
+        if (!::recordingsTabContainer.isInitialized) return
         if (prefs.lockRecordings && !recordingsUnlockedThisSession) {
-            recordingsContainer.removeAllViews()
-            recordingsHeader.text = "التسجيلات المحفوظة (مقفولة)"
-            recordingsContainer.addView(bodyText("التسجيلات محمية بقفل الشاشة أو البصمة.").apply {
+            recordingsTabContainer.removeAllViews()
+            recordingsTabHeader.text = "التسجيلات (مقفولة)"
+            if (::recordingsHeader.isInitialized) {
+                recordingsHeader.text = "التسجيلات المحفوظة (مقفولة)"
+            }
+            allRecordings = emptyList()
+            updateHeaderSubtitle()
+            if (::recordingsSearchInput.isInitialized) {
+                recordingsSearchInput.visibility = View.GONE
+            }
+            recordingsTabContainer.addView(bodyText("التسجيلات محمية بقفل الشاشة أو البصمة.").apply {
                 textSize = 13.5f
                 setTextColor(color(R.color.on_surface_variant))
                 gravity = Gravity.CENTER
                 setPadding(0, dp(10), 0, dp(4))
             })
-            recordingsContainer.addView(actionButton("فتح قفل التسجيلات", primary = true) {
+            recordingsTabContainer.addView(actionButton("فتح قفل التسجيلات", primary = true) {
                 awaitingCredentialUnlock = true
                 MainDialogs.authenticateForRecordings(
                     activity = this,
@@ -1697,41 +1804,69 @@ class MainActivity : Activity() {
             })
             return
         }
+        if (::recordingsSearchInput.isInitialized) {
+            recordingsSearchInput.visibility = View.VISIBLE
+        }
         val gen = ++recordingsLoadGen
         bgExecutor.execute {
             val items = runCatching { CallRecorder.listRecordings(this) }.getOrDefault(emptyList())
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != recordingsLoadGen) return@runOnUiThread
+                allRecordings = items
                 renderRecordings(items)
             }
         }
     }
 
     private fun renderRecordings(items: List<CallRecorder.RecordingFile>) {
-        recordingsContainer.removeAllViews()
+        if (!::recordingsTabContainer.isInitialized) return
+        recordingsTabContainer.removeAllViews()
         recordingPlayButtons.clear()
         recordingProgressBars.clear()
         activePlayButton = null
         activePlayProgress = null
 
-        recordingsHeader.text = when {
-            items.isEmpty() -> "التسجيلات المحفوظة"
-            items.size <= 30 -> "التسجيلات المحفوظة (${items.size})"
-            else -> "التسجيلات المحفوظة (أحدث 30 من ${items.size})"
+        val filtered = items.filter { rec ->
+            val cachedName = recordingMetaCache
+                .get("${rec.key}|${rec.lastModifiedMillis}|${rec.sizeBytes}")?.first
+            CallRecorder.matchesRecordingSearch(rec, cachedName, recordingsSearchQuery)
         }
-        if (items.isEmpty()) {
-            recordingsContainer.addView(bodyText("لا توجد تسجيلات محفوظة بعد.").apply {
+        recordingsTabHeader.text = when {
+            items.isEmpty() -> "التسجيلات"
+            filtered.isEmpty() -> "التسجيلات (لا نتائج)"
+            filtered.size <= 30 -> "التسجيلات (${filtered.size})"
+            else -> "التسجيلات (أحدث 30 من ${filtered.size})"
+        }
+        if (::recordingsHeader.isInitialized) {
+            recordingsHeader.text = when {
+                prefs.lockRecordings && !recordingsUnlockedThisSession ->
+                    "التسجيلات المحفوظة (مقفولة)"
+                items.isEmpty() -> "التسجيلات المحفوظة"
+                else -> "التسجيلات المحفوظة (${items.size})"
+            }
+        }
+        updateHeaderSubtitle()
+
+        if (filtered.isEmpty()) {
+            recordingsTabContainer.addView(bodyText(
+                if (items.isEmpty()) "لا توجد تسجيلات محفوظة بعد." else "لا توجد نتائج مطابقة للبحث."
+            ).apply {
                 textSize = 13.5f
                 setTextColor(color(R.color.on_surface_variant))
                 setPadding(0, dp(10), 0, dp(4))
                 gravity = Gravity.CENTER
             })
+            if (items.isEmpty()) {
+                recordingsTabContainer.addView(actionButton("فتح لوحة الاتصال") {
+                    showTab(TAB_DIALPAD)
+                })
+            }
             return
         }
 
-        items.take(30).forEachIndexed { index, rec ->
+        filtered.take(30).forEachIndexed { index, rec ->
             if (index > 0) {
-                recordingsContainer.addView(
+                recordingsTabContainer.addView(
                     View(this).apply { setBackgroundColor(color(R.color.stroke_subtle)) },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
                         topMargin = dp(8)
@@ -1746,24 +1881,16 @@ class MainActivity : Activity() {
             }
             val whenText = UiKit.relativeTimeLabel(rec.lastModifiedMillis)
             val sizeText = CallRecorder.formatFileSize(rec.sizeBytes)
-            val number = CallRecorder.extractNumberFromFileName(rec.name)
+            val sourceText = CallRecorder.recordingSourceLabel(rec)
 
             val titleView = TextView(this).apply {
-                text = when {
-                    number == null -> rec.name
-                    number.startsWith("xxxx") -> "••••${number.drop(4)}"
-                    else -> number
-                }
+                text = CallRecorder.recordingDisplayTitle(rec, null)
                 textSize = 15f
-                typeface = if (number != null) UiKit.numeric(this@MainActivity, bold = true)
-                else UiKit.arabic(this@MainActivity, bold = true)
+                typeface = UiKit.arabic(this@MainActivity, bold = true)
                 setTextColor(color(R.color.on_surface))
-                textDirection = View.TEXT_DIRECTION_LTR
-                gravity = Gravity.START
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             }
             val metaView = TextView(this).apply {
-                text = "$whenText • $sizeText"
+                text = "$whenText • $sizeText • $sourceText"
                 textSize = 12.5f
                 typeface = UiKit.arabic(this@MainActivity, bold = false)
                 setTextColor(color(R.color.on_surface_variant))
@@ -1798,16 +1925,19 @@ class MainActivity : Activity() {
             val cacheKey = "${rec.key}|${rec.lastModifiedMillis}|${rec.sizeBytes}"
             val cached = recordingMetaCache.get(cacheKey)
             if (cached != null) {
-                applyRecordingMeta(titleView, metaView, number, whenText, sizeText, cached)
+                applyRecordingMeta(rec, titleView, metaView, whenText, sizeText, sourceText, cached)
             } else {
                 bgExecutor.execute {
-                    val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
+                    val extracted = CallRecorder.extractNumberFromFileName(rec.name)
+                    val contactName = extracted
+                        ?.takeIf { !it.startsWith("xxxx") }
+                        ?.let { ContactLookup.lookup(this, it).displayName }
                     val durationMs = CallRecorder.readDurationMillis(this, rec)
                     val pair = contactName to durationMs
                     recordingMetaCache.put(cacheKey, pair)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        applyRecordingMeta(titleView, metaView, number, whenText, sizeText, pair)
+                        applyRecordingMeta(rec, titleView, metaView, whenText, sizeText, sourceText, pair)
                     }
                 }
             }
@@ -1864,6 +1994,25 @@ class MainActivity : Activity() {
                     shareRecording(rec)
                 }
             }
+            val renameBtn = ImageButton(this).apply {
+                minimumWidth = dp(48)
+                minimumHeight = dp(48)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                contentDescription = "إعادة تسمية التسجيل"
+                setImageDrawable(
+                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_edit, color(R.color.accent), 20)
+                )
+                background = UiKit.rippleOval(
+                    this@MainActivity,
+                    color(R.color.surface_variant),
+                    color(R.color.accent_ripple)
+                )
+                UiMotion.pressFeedback(this)
+                setOnClickListener {
+                    UiKit.tapHaptic(it)
+                    confirmRenameRecording(rec)
+                }
+            }
             val deleteBtn = ImageButton(this).apply {
                 minimumWidth = dp(48)
                 minimumHeight = dp(48)
@@ -1893,6 +2042,10 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) }
             )
             buttons.addView(
+                renameBtn,
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) }
+            )
+            buttons.addView(
                 deleteBtn,
                 LinearLayout.LayoutParams(dp(48), dp(48))
             )
@@ -1903,27 +2056,32 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
             )
-            recordingsContainer.addView(row)
+            recordingsTabContainer.addView(row)
         }
     }
 
     private fun applyRecordingMeta(
+        rec: CallRecorder.RecordingFile,
         titleView: TextView,
         metaView: TextView,
-        number: String?,
         whenText: String,
         sizeText: String,
+        sourceText: String,
         meta: Pair<String?, Long>
     ) {
         val (contactName, durationMs) = meta
-        if (contactName != null && number != null) {
-            titleView.text = "$contactName • $number"
-            titleView.typeface = UiKit.arabic(this, bold = true)
-            titleView.textDirection = View.TEXT_DIRECTION_RTL
-        }
-        if (durationMs > 0L) {
-            metaView.text = "$whenText • ${CallDuration.format(durationMs)} • $sizeText"
-        }
+        titleView.text = CallRecorder.recordingDisplayTitle(rec, contactName)
+        val numberLabel = CallRecorder.recordingNumberLabel(
+            CallRecorder.extractNumberFromFileName(rec.name)
+        )
+        val parts = listOfNotNull(
+            whenText,
+            if (durationMs > 0L) CallDuration.format(durationMs) else null,
+            sizeText,
+            sourceText,
+            numberLabel
+        )
+        metaView.text = parts.joinToString(" • ")
     }
 
     private fun shareRecording(rec: CallRecorder.RecordingFile) {
@@ -2026,6 +2184,57 @@ class MainActivity : Activity() {
                             showFeedback("تم حذف التسجيل.")
                         } else {
                             showFeedback("تعذّر حذف التسجيل؛ قد يكون المجلد غير متاح.")
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun confirmRenameRecording(rec: CallRecorder.RecordingFile) {
+        val lower = rec.name.lowercase()
+        val baseName = if (lower.endsWith(".m4a") || lower.endsWith(".wav")) {
+            rec.name.dropLast(4)
+        } else {
+            rec.name
+        }
+        val input = EditText(this).apply {
+            setText(baseName)
+            setSelection(text.length)
+            hint = "اسم التسجيل"
+            textSize = 15f
+            isSingleLine = true
+        }
+        AlertDialog.Builder(this)
+            .setTitle("إعادة تسمية التسجيل")
+            .setView(input)
+            .setPositiveButton("حفظ") { _, _ ->
+                val newName = CallRecorder.recordingFileNameWithExt(
+                    input.text?.toString().orEmpty(), rec.name
+                )
+                if (newName == rec.name) return@setPositiveButton
+                if (playingPath == rec.key) stopPlayback()
+                bgExecutor.execute {
+                    val renamed = runCatching {
+                        if (rec.uri != null) {
+                            val doc = androidx.documentfile.provider.DocumentFile
+                                .fromSingleUri(this@MainActivity, rec.uri)
+                            doc?.renameTo(newName) == true
+                        } else {
+                            val file = rec.file ?: return@runCatching false
+                            val dest = File(file.parentFile, newName)
+                            !dest.exists() && file.renameTo(dest)
+                        }
+                    }.getOrDefault(false)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (renamed) {
+                            recordingMetaCache.evictAll()
+                            refreshRecordings()
+                            showFeedback("تمت إعادة تسمية التسجيل.")
+                        } else {
+                            showFeedback("تعذّرت إعادة التسمية؛ قد يكون الاسم مستخدمًا أو المجلد غير متاح.")
                         }
                     }
                 }
@@ -3581,6 +3790,17 @@ class MainActivity : Activity() {
             "\nمعالجات ACTION_DIAL بلا رقم=$bareDial، بـtel=$telDial، خدمات InCallService=$inCallServices" +
             "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
             "\nإشعار ملء الشاشة: " + (if (CallNotification.canUseFullScreenIntent(this)) "متاح" else "غير متاح") +
+            "\nمساعد التسجيل (إمكانية وصول): مفعّل في النظام=" +
+            (if (RecorderAccessibilityService.isEnabled(this)) "نعم" else "لا") +
+            "، متصل الآن=" + (if (RecorderAccessibilityService.isConnected) "نعم" else "لا") +
+            "، وضع Cube Helper=" + (if (prefs.cubeHelperModeEnabled) "مفعّل" else "موقف") +
+            "، أولوية التقاط=" +
+            (if (RecorderAccessibilityService.isCapturePrivileged(this)) "متاحة" else "غير متاحة") +
+            "\nآخر تسجيل: المصدر=" + (CallRecorder.activeSourceLabel ?: "—") +
+            "، وضع اتصال قسري (Cube)=" +
+            (if (CallRecorder.activeForceCommunicationMode) "مفعّل" else "لا") +
+            "، مؤثرات معطّلة=" + CallRecorder.activeEffectsDisabledCount +
+            "، ميكروفون فقط=" + (if (CallRecorder.isMicOnlyFallback) "نعم" else "لا") +
             "\nأحداث الجلسة: " +
             CallSession.diagnosticEvents().ifEmpty { listOf("لا أحداث بعد") }.joinToString("؛ ")
     }
@@ -3790,6 +4010,7 @@ class MainActivity : Activity() {
         const val TAB_CONTACTS = 2
         const val TAB_MORE = 3
         const val TAB_CONTACT_DETAIL = 4
+        const val TAB_RECORDINGS = 5
         const val REQUEST_ROLE = 4201
         const val REQUEST_PERMISSIONS = 4202
         const val REQUEST_ROLE_FALLBACK = 4203

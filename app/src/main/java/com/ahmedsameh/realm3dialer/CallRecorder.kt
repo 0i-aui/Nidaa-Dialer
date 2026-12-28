@@ -21,9 +21,10 @@ import java.util.Locale
  * Visible, on-device call recorder tuned for Android 10 / Realme 3 (RMX1821):
  * - Default storage is PRIVATE internal app storage (`context.filesDir/Recordings`).
  * - Legacy files in `getExternalFilesDir/Music/Recordings` remain readable read-only.
- * - Never overwrites an active cellular call's `AudioManager.MODE_IN_CALL`.
- * - Attempts candidates from [RecordingPlan] in order (direct line, dual-track downlink+mic,
- *   then acoustic microphone with high-pass + adaptive AGC) and *verifies actual non-zero
+ * - Never overwrites an active cellular call's `AudioManager.MODE_IN_CALL` except for the
+ *   Cube-recipe candidate (v1.3.0), which forces `MODE_IN_COMMUNICATION` while it runs and
+ *   restores the previous mode on fallback/stop.
+ * - Attempts candidates from [RecordingPlan] in order and *verifies actual non-zero
  *   audio* shortly after each start. A candidate that delivers digital silence — what
  *   Android 10's telephony policy hands ordinary apps for `VOICE_CALL` — is discarded and
  *   the next candidate takes over, instead of committing to a silent recording.
@@ -62,6 +63,12 @@ object CallRecorder {
         private set
     @Volatile var silenceWarning: Boolean = false
         private set
+    /** True while the active candidate forced MODE_IN_COMMUNICATION (Cube recipe). */
+    @Volatile var activeForceCommunicationMode: Boolean = false
+        private set
+    /** Platform call effects explicitly disabled on the active PCM session (-1 = none/MediaRecorder). */
+    @Volatile var activeEffectsDisabledCount: Int = -1
+        private set
 
     private var mediaRecorder: MediaRecorder? = null
     private var pcmRecorder: AudioPcmRecorder? = null
@@ -72,6 +79,7 @@ object CallRecorder {
     private var recordingContext: Context? = null
     private var audioManager: AudioManager? = null
     private var previousAudioMode: Int? = null
+    private var forcedCommRestoreMode: Int? = null
     private var capturedNonZeroAudio: Boolean = false
     private var capturedNonZeroPrimary: Boolean = false
     private var silenceAlertPosted: Boolean = false
@@ -123,6 +131,8 @@ object CallRecorder {
         downlinkSilentWarning = false
         isMicOnlyFallback = false
         activeSourceId = -1
+        activeForceCommunicationMode = false
+        activeEffectsDisabledCount = -1
         activeIsDualTrackDownlink = false
         lastPeakAmplitude = 0
         capturedNonZeroAudio = false
@@ -172,7 +182,8 @@ object CallRecorder {
             }
             val onSpeaker = onSpeakerNow || willAutoSpeaker
 
-            val armed = RecorderAccessibilityService.isArmed(context)
+            val armed = RecorderAccessibilityService.isArmed(context) ||
+                RecorderAccessibilityService.isCapturePrivileged(context)
             candidateQueue = RecordingPlan.buildCandidates(armed, onSpeaker)
             var startedIndex = -1
             for ((index, attempt) in candidateQueue.withIndex()) {
@@ -191,13 +202,15 @@ object CallRecorder {
             CallSession.logDiagnostic(
                 "recorder started idx=$startedIndex kind=${currentCandidate?.kind} " +
                     "micOnly=${currentCandidate?.micOnly} armed=$armed mode=$initialMode " +
-                    "onSpeaker=$onSpeaker route=$route effectsOff=${pcmRecorder?.callEffectsDisabledCount ?: -1} " +
+                    "onSpeaker=$onSpeaker route=$route forceComm=${currentCandidate?.forceCommunicationMode} " +
+                    "effectsOff=${pcmRecorder?.callEffectsDisabledCount ?: -1} " +
                     "internal=${selectedFolderUri(context) == null}"
             )
             announceMicOnlyIfNeeded(context, currentCandidate!!)
             startSamplerLocked(context.applicationContext, session)
             return true
         } catch (e: Exception) {
+            restoreForcedCommModeLocked()
             restoreAudioMode()
             val msg = e.message ?: "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
             lastError = msg
@@ -213,6 +226,7 @@ object CallRecorder {
         attempt: RecordingPlan.CaptureCandidate,
         number: String?
     ): Boolean {
+        prepareCandidateRouteLocked(context, attempt)
         val customUri = selectedFolderUri(context)
         val ext = if (attempt.usePcm) "wav" else "m4a"
         val mime = if (attempt.usePcm) "audio/wav" else "audio/mp4"
@@ -269,6 +283,8 @@ object CallRecorder {
         activeIsDualTrackDownlink =
             attempt.kind == RecordingPlan.CaptureKind.DUAL_DOWNLINK_MIC
         isMicOnlyFallback = attempt.micOnly
+        activeForceCommunicationMode = attempt.forceCommunicationMode
+        activeEffectsDisabledCount = pcmRecorder?.callEffectsDisabledCount ?: -1
         return true
     }
 
@@ -307,6 +323,7 @@ object CallRecorder {
             runCatching { mr.release() }
         }
         runCatching { descriptor?.close() }
+        restoreForcedCommModeLocked()
         file?.takeIf { it.exists() }?.delete()
         uri?.let { u -> runCatching { ctx?.contentResolver?.delete(u, null, null) } }
     }
@@ -406,6 +423,56 @@ object CallRecorder {
         }, "NidaaRecorderSampler")
         samplerThread = thread
         thread.start()
+    }
+
+    /**
+     * Applies a candidate's Cube-recipe route preparation *before* its
+     * capture opens: loudspeaker route for [CaptureCandidate.requireSpeaker]
+     * and `MODE_IN_COMMUNICATION` for [CaptureCandidate.forceCommunicationMode]
+     * (the documented Cube ACR workaround for Android 10 mic capture during
+     * calls). Non-Cube candidates restore the previous mode first, so a
+     * failed Cube attempt never leaks the forced mode into later candidates
+     * or back into the call. Caller holds the [CallRecorder] lock.
+     */
+    private fun prepareCandidateRouteLocked(
+        context: Context,
+        attempt: RecordingPlan.CaptureCandidate
+    ) {
+        if (!attempt.forceCommunicationMode && !attempt.requireSpeaker) {
+            restoreForcedCommModeLocked()
+            return
+        }
+        if (attempt.requireSpeaker && CallSession.audioState?.route != CallAudioState.ROUTE_SPEAKER) {
+            CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            runCatching { Thread.sleep(400L) }
+        }
+        if (attempt.forceCommunicationMode) {
+            val manager = audioManager
+                ?: context.getSystemService(AudioManager::class.java)
+                    ?.also { audioManager = it }
+            val current = manager?.mode
+            if (manager != null && current != null &&
+                current != AudioManager.MODE_IN_COMMUNICATION
+            ) {
+                if (forcedCommRestoreMode == null) forcedCommRestoreMode = current
+                runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
+            }
+            CallSession.logDiagnostic(
+                "recorder cube prep: mode=${manager?.mode} " +
+                    "route=${CallSession.audioState?.route} restoreTo=$forcedCommRestoreMode"
+            )
+        }
+    }
+
+    /** Undoes [prepareCandidateRouteLocked]'s forced communication mode, once. */
+    private fun restoreForcedCommModeLocked() {
+        val restoreTo = forcedCommRestoreMode ?: return
+        forcedCommRestoreMode = null
+        val manager = audioManager
+        if (manager != null) {
+            runCatching { manager.mode = restoreTo }
+        }
+        CallSession.logDiagnostic("recorder cube prep undone: mode restored to $restoreTo")
     }
 
     private fun openOutputTarget(
@@ -571,6 +638,8 @@ object CallRecorder {
         activeSourceLabel = null
         activeSourceId = -1
         isMicOnlyFallback = false
+        activeForceCommunicationMode = false
+        activeEffectsDisabledCount = -1
         lastPeakAmplitude = 0
         var stopFailed = false
 
@@ -602,6 +671,7 @@ object CallRecorder {
         if (file != null && file.exists() && file.length() == 0L) {
             file.delete()
         }
+        restoreForcedCommModeLocked()
         restoreAudioMode()
         recordingContext = null
 
@@ -718,6 +788,70 @@ object CallRecorder {
         val kb = bytes / 1024.0
         if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
         return String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    }
+
+    /** "••••4567" for masked names, the full number for older internal files, null when unknown. */
+    internal fun recordingNumberLabel(extractedNumber: String?): String? = when {
+        extractedNumber.isNullOrBlank() -> null
+        extractedNumber.startsWith("xxxx") -> "••••" + extractedNumber.drop(4)
+        else -> extractedNumber
+    }
+
+    /**
+     * Clear display title for the recordings tab: the matched contact name
+     * when one resolves, otherwise a descriptive masked label — never a
+     * bare file name for app-generated recordings.
+     */
+    internal fun recordingDisplayTitle(recording: RecordingFile, contactName: String?): String {
+        if (!contactName.isNullOrBlank()) return contactName
+        val number = extractNumberFromFileName(recording.name)
+        if (number != null) return "تسجيل " + (recordingNumberLabel(number) ?: number)
+        val lower = recording.name.lowercase(Locale.US)
+        return if (lower.endsWith(".m4a") || lower.endsWith(".wav")) {
+            recording.name.dropLast(4).ifBlank { recording.name }
+        } else {
+            recording.name
+        }
+    }
+
+    /** Where this recording lives, in user words. */
+    internal fun recordingSourceLabel(recording: RecordingFile): String = when {
+        recording.uri != null -> "مجلد مخصص"
+        recording.isLegacyExternal -> "تخزين خارجي قديم"
+        else -> "داخلي محمي"
+    }
+
+    /** Recordings-tab search over name, contact, number and source label. */
+    internal fun matchesRecordingSearch(
+        recording: RecordingFile,
+        contactName: String?,
+        query: String
+    ): Boolean {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return true
+        val number = extractNumberFromFileName(recording.name)
+        val haystacks = listOf(
+            recording.name,
+            contactName.orEmpty(),
+            number.orEmpty(),
+            recordingNumberLabel(number).orEmpty(),
+            recordingSourceLabel(recording)
+        )
+        return haystacks.any { it.lowercase(Locale.US).contains(q) }
+    }
+
+    /** User-chosen base name for renaming a recording (no extension). */
+    internal fun sanitizeRecordingBaseName(raw: String): String =
+        raw.replace(Regex("[\\/:*?\"<>|\u0000-\u001F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim().trim('.').trim()
+            .take(60)
+
+    /** Full file name for a rename: sanitized base + the recording's own extension. */
+    internal fun recordingFileNameWithExt(baseName: String, currentName: String): String {
+        val ext = if (currentName.lowercase(Locale.US).endsWith(".wav")) ".wav" else ".m4a"
+        val base = sanitizeRecordingBaseName(baseName)
+        return if (base.isEmpty()) currentName else base + ext
     }
 
     private const val SILENCE_WARN_MILLIS = 4000L

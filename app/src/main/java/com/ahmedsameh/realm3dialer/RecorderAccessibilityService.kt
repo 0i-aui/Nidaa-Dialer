@@ -111,5 +111,17 @@ class RecorderAccessibilityService : AccessibilityService() {
          */
         fun isArmed(context: Context): Boolean =
             isConnected && DialPrefs(context).cubeHelperModeEnabled
+
+        /**
+         * True when Android's audio policy can treat this app's UID as an
+         * accessibility UID for in-call capture: the service is bound
+         * (which requires it to be enabled in system settings) and either
+         * Cube Helper Mode is toggled on in-app or the system setting is
+         * on. The AOSP exemption additionally needs the process in a
+         * top / bound-foreground-service state, which the live-call
+         * foreground service in DialerInCallService provides.
+         */
+        fun isCapturePrivileged(context: Context): Boolean =
+            isConnected && (DialPrefs(context).cubeHelperModeEnabled || isEnabled(context))
     }
 }

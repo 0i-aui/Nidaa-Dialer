@@ -51,6 +51,51 @@ class CallRecorderTest {
         )
     }
 
+    private fun rec(name: String, legacy: Boolean = false) = CallRecorder.RecordingFile(
+        file = null, uri = null, name = name,
+        lastModifiedMillis = 0L, sizeBytes = 1024L, isLegacyExternal = legacy
+    )
+
+    @Test
+    fun recordingsTabTitlesPreferContactNameThenMaskedLabel() {
+        val masked = rec("call_20261228_120000_xxxx4567.wav")
+        assertEquals("أحمد سماح", CallRecorder.recordingDisplayTitle(masked, "أحمد سماح"))
+        assertEquals("تسجيل ••••4567", CallRecorder.recordingDisplayTitle(masked, null))
+        val renamed = rec("مكالمة مهمة.m4a")
+        assertEquals("مكالمة مهمة", CallRecorder.recordingDisplayTitle(renamed, null))
+        assertEquals("••••4567", CallRecorder.recordingNumberLabel("xxxx4567"))
+        assertEquals("+201001234567", CallRecorder.recordingNumberLabel("+201001234567"))
+    }
+
+    @Test
+    fun recordingsTabSourceLabelsAndSearch() {
+        assertEquals("داخلي محمي", CallRecorder.recordingSourceLabel(rec("call_x_xxxx4567.wav")))
+        assertEquals(
+            "تخزين خارجي قديم",
+            CallRecorder.recordingSourceLabel(rec("call_x_1234.wav", legacy = true))
+        )
+        val masked = rec("call_20261228_120000_xxxx4567.wav")
+        assertTrue(CallRecorder.matchesRecordingSearch(masked, "أحمد", "أحمد"))
+        assertTrue(CallRecorder.matchesRecordingSearch(masked, null, "4567"))
+        assertTrue(CallRecorder.matchesRecordingSearch(masked, null, "داخلي"))
+        assertTrue(CallRecorder.matchesRecordingSearch(masked, null, ""))
+        assertFalse(CallRecorder.matchesRecordingSearch(masked, null, "غيرموجود"))
+    }
+
+    @Test
+    fun renameSanitizesBaseNameAndKeepsExtension() {
+        assertEquals("أحمد test 1", CallRecorder.sanitizeRecordingBaseName("  أحمد:test/1  "))
+        assertEquals("", CallRecorder.sanitizeRecordingBaseName("   "))
+        assertEquals(
+            "أحمد test 1.wav",
+            CallRecorder.recordingFileNameWithExt("أحمد:test/1", "call_old.wav")
+        )
+        assertEquals(
+            "call_old.m4a",
+            CallRecorder.recordingFileNameWithExt("  ", "call_old.m4a")
+        )
+    }
+
     @Test
     fun buildsMaskedWavFileName() {
         val name = CallRecorder.buildFileName("+20 100-123-4567", 1_700_000_000_000L, "wav")

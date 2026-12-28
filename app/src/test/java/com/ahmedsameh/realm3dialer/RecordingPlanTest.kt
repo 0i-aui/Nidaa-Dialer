@@ -41,20 +41,53 @@ class RecordingPlanTest {
     }
 
     @Test
-    fun speakerphoneOrderStartsWithPlainMicrophone() {
-        // On speakerphone the plain microphone (least platform processing,
-        // effects disabled) goes first, ahead of VOICE_CALL whose
-        // uplink-only audio could otherwise lock in a one-sided recording.
+    fun speakerphoneOrderStartsWithRecognitionMicrophoneWhenNotArmed() {
+        // v1.3.0: on speakerphone VOICE_RECOGNITION (no default effects)
+        // now precedes the plain microphone, which on MediaTek in-call
+        // capture reproduced the user's one-sided recordings. Both stay
+        // ahead of VOICE_CALL, whose uplink-only audio could otherwise
+        // lock in a one-sided recording mislabelled as a direct line.
         val candidates = RecordingPlan.buildCandidates(accessibilityArmed = false, onSpeaker = true)
         assertEquals(5, candidates.size)
-        assertEquals(RecordingPlan.SRC_MIC, candidates[0].primarySource)
+        assertEquals(RecordingPlan.SRC_VOICE_RECOGNITION, candidates[0].primarySource)
         assertTrue(candidates[0].micOnly)
         assertTrue(candidates[0].disableCallEffects)
-        assertTrue(candidates[0].label.contains("مكبر"))
-        assertEquals(RecordingPlan.SRC_VOICE_RECOGNITION, candidates[1].primarySource)
+        assertEquals(RecordingPlan.SRC_MIC, candidates[1].primarySource)
+        assertTrue(candidates[1].label.contains("مكبر"))
         assertEquals(RecordingPlan.CaptureKind.DIGITAL_LINE, candidates[2].kind)
         assertEquals(RecordingPlan.SRC_VOICE_CALL, candidates[2].primarySource)
         assertFalse(candidates[4].usePcm)
+        assertTrue(candidates.none { it.kind == RecordingPlan.CaptureKind.CUBE_RECOGNITION })
+    }
+
+    @Test
+    fun speakerphoneCubeCandidateFirstWhenAccessibilityArmed() {
+        // Cube ACR's Android 10 recipe: VOICE_RECOGNITION + forced
+        // in-communication mode + loudspeaker, first when the
+        // accessibility path is armed and the call is on the speaker.
+        val candidates = RecordingPlan.buildCandidates(accessibilityArmed = true, onSpeaker = true)
+        assertEquals(6, candidates.size)
+        val cube = candidates[0]
+        assertEquals(RecordingPlan.CaptureKind.CUBE_RECOGNITION, cube.kind)
+        assertEquals(RecordingPlan.SRC_VOICE_RECOGNITION, cube.primarySource)
+        assertTrue(cube.forceCommunicationMode)
+        assertTrue(cube.requireSpeaker)
+        assertTrue(cube.micOnly)
+        assertTrue(cube.disableCallEffects)
+        assertTrue(cube.label.contains("Cube Helper"))
+        assertEquals(RecordingPlan.SRC_VOICE_RECOGNITION, candidates[1].primarySource)
+        assertEquals(RecordingPlan.CaptureKind.MIC_A11Y, candidates[1].kind)
+        assertFalse(candidates.last().usePcm)
+    }
+
+    @Test
+    fun cubeCandidateAbsentWithoutSpeakerphone() {
+        // Forcing communication mode is intrusive; on the earpiece the
+        // plan stays exactly the pre-Cube order.
+        val candidates = RecordingPlan.buildCandidates(accessibilityArmed = true, onSpeaker = false)
+        assertTrue(candidates.none { it.kind == RecordingPlan.CaptureKind.CUBE_RECOGNITION })
+        assertTrue(candidates.none { it.forceCommunicationMode })
+        assertEquals(RecordingPlan.CaptureKind.DIGITAL_LINE, candidates[0].kind)
     }
 
     @Test
