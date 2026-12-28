@@ -61,21 +61,25 @@ class DialerInCallService : InCallService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app from Recents must never drop an ongoing call or
         // hide its notification controls.
-        CallSession.ensureNotification(this)
+        CallSession.bind(this)
+        CallSession.refreshNotifications()
         super.onTaskRemoved(rootIntent)
     }
 
     /** Promotes this service to foreground with the phoneCall type while a call is live. */
-    fun promoteForeground(notification: Notification): Boolean {
+    fun promoteForeground(
+        notification: Notification,
+        notificationId: Int = CallNotification.FOREGROUND_NOTIFICATION_ID
+    ): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
-                    CallNotification.NOTIFICATION_ID,
+                    notificationId,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
                 )
             } else {
-                startForeground(CallNotification.NOTIFICATION_ID, notification)
+                startForeground(notificationId, notification)
             }
             isForeground = true
             true

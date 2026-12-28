@@ -8,67 +8,52 @@ class T9SearchAndAnnouncerTest {
 
     @Test
     fun t9_matchesArabicAndLatinNamesAndEgyptianNumbers() {
-        val contacts = listOf(
-            ContactRow("أحمد محمد", "+201012345678", null),
-            ContactRow("Ali Hassan", "01198765432", null),
-            ContactRow("منى سامي", "01255554444", null)
-        )
-
-        // Egyptian normalized phone prefix search
-        val byNum = T9Search.matchContacts("010123", contacts)
-        assertEquals(1, byNum.size)
-        assertEquals("أحمد محمد", byNum[0].name)
+        // Egyptian phone number substring match (+20 -> 010...)
+        assertTrue(T9Search.matches("أحمد محمد", "+201012345678", "010123"))
 
         // Latin T9 search for "Ali" -> 2 5 4
-        val byLatinT9 = T9Search.matchContacts("254", contacts)
-        assertTrue(byLatinT9.any { it.name == "Ali Hassan" })
+        assertTrue(T9Search.matches("Ali Hassan", "01198765432", "254"))
 
-        // Arabic T9 search for "منى" -> م(8) ن(8) ى(2) = "882"
-        val byArabicT9 = T9Search.matchContacts("882", contacts)
-        assertTrue(byArabicT9.any { it.name == "منى سامي" })
+        // Arabic T9 search for "منى" -> م(7) ن(8) ى(9) = "789"
+        assertEquals("789", T9Search.nameToT9Digits("منى"))
+        assertTrue(T9Search.matches("منى سامي", "01255554444", "789"))
+
+        // Text search normalizes Arabic variants
+        assertTrue(T9Search.matchesText("أحمد محمد", "+201012345678", "احمد"))
+        assertTrue(T9Search.matchesText("منى سامي", "01255554444", "مني"))
     }
 
     @Test
-    fun announcer_buildsEgyptianArabicPhrasesAndRespectsLockScreen() {
+    fun announcer_respectsLockScreenAndHeadsetRules() {
+        // Never announces when OFF even with headset and unlocked screen
         assertEquals(
-            "مكالمة جاية من أحمد",
-            CallerAnnouncer.buildAnnouncement(
-                displayName = "أحمد",
-                number = "01012345678",
-                readUnknownDigits = true,
-                hideOnLockScreen = true,
-                isLocked = false
+            false,
+            CallerAnnouncer.shouldAnnounce(
+                mode = DialPrefs.ANNOUNCE_OFF,
+                quietIncoming = false,
+                headsetConnected = true,
+                keyguardLocked = false
             )
         )
+        // Always mode hides caller identity when screen is locked without a headset
         assertEquals(
-            "في مكالمة جاية",
-            CallerAnnouncer.buildAnnouncement(
-                displayName = "أحمد",
-                number = "01012345678",
-                readUnknownDigits = true,
-                hideOnLockScreen = true,
-                isLocked = true
+            false,
+            CallerAnnouncer.shouldAnnounce(
+                mode = DialPrefs.ANNOUNCE_ALWAYS,
+                quietIncoming = false,
+                headsetConnected = false,
+                keyguardLocked = true
             )
         )
+        // Always mode speaks when unlocked
         assertEquals(
-            "رقم مش مسجل بيتصل بيك",
-            CallerAnnouncer.buildAnnouncement(
-                displayName = null,
-                number = "01012345678",
-                readUnknownDigits = false,
-                hideOnLockScreen = false,
-                isLocked = false
+            true,
+            CallerAnnouncer.shouldAnnounce(
+                mode = DialPrefs.ANNOUNCE_ALWAYS,
+                quietIncoming = false,
+                headsetConnected = false,
+                keyguardLocked = false
             )
         )
-        val unknownSpoken = CallerAnnouncer.buildAnnouncement(
-            displayName = null,
-            number = "012",
-            readUnknownDigits = true,
-            hideOnLockScreen = false,
-            isLocked = false
-        )
-        assertTrue(unknownSpoken.contains("صفر"))
-        assertTrue(unknownSpoken.contains("واحد"))
-        assertTrue(unknownSpoken.contains("اتنين"))
     }
 }

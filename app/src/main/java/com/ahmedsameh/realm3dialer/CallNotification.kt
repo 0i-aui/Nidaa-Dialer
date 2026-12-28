@@ -30,6 +30,7 @@ object CallNotification {
 
     private const val CHANNEL_ID = "calls"
     private const val ALERTS_CHANNEL_ID = "recording_alerts"
+    const val FOREGROUND_NOTIFICATION_ID = 2900
     private const val ALERT_NOTIFICATION_ID = 2901
 
     private val activeNotificationIds = mutableSetOf<Int>()

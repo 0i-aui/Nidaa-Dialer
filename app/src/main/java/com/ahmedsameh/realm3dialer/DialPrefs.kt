@@ -60,6 +60,11 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SWIPE_RIGHT_ANSWER, true)
         set(value) { prefs.edit().putBoolean(KEY_SWIPE_RIGHT_ANSWER, value).apply() }
 
+    /** Opt-in flag for RecorderAccessibilityService window-package hints (strictly off by default). */
+    var cubeHelperModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CUBE_HELPER_MODE, false)
+        set(value) { prefs.edit().putBoolean(KEY_CUBE_HELPER_MODE, value).apply() }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -113,5 +118,6 @@ class DialPrefs(context: Context) {
         private const val KEY_ACCENT_THEME = "accent_theme"
         private const val KEY_QUIET_INCOMING = "quiet_incoming_mode"
         private const val KEY_SWIPE_RIGHT_ANSWER = "swipe_right_to_answer"
+        private const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
     }
 }
