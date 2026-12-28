@@ -29,6 +29,35 @@ class RecordingPlanTest {
     }
 
     @Test
+    fun microphoneCandidatesDisablePlatformCallEffects() {
+        // AEC/NS/AGC cancel far-end loudspeaker audio as "echo"; microphone
+        // PCM candidates must explicitly disable those effects.
+        val candidates = RecordingPlan.buildCandidates(accessibilityArmed = false, onSpeaker = false)
+        candidates.filter { it.micOnly && it.usePcm }.forEach { candidate ->
+            assertTrue(candidate.disableCallEffects)
+        }
+        assertFalse(candidates[0].disableCallEffects)
+        assertFalse(candidates[4].disableCallEffects) // MediaRecorder: not controllable
+    }
+
+    @Test
+    fun speakerphoneOrderStartsWithPlainMicrophone() {
+        // On speakerphone the plain microphone (least platform processing,
+        // effects disabled) goes first, ahead of VOICE_CALL whose
+        // uplink-only audio could otherwise lock in a one-sided recording.
+        val candidates = RecordingPlan.buildCandidates(accessibilityArmed = false, onSpeaker = true)
+        assertEquals(5, candidates.size)
+        assertEquals(RecordingPlan.SRC_MIC, candidates[0].primarySource)
+        assertTrue(candidates[0].micOnly)
+        assertTrue(candidates[0].disableCallEffects)
+        assertTrue(candidates[0].label.contains("مكبر"))
+        assertEquals(RecordingPlan.SRC_VOICE_RECOGNITION, candidates[1].primarySource)
+        assertEquals(RecordingPlan.CaptureKind.DIGITAL_LINE, candidates[2].kind)
+        assertEquals(RecordingPlan.SRC_VOICE_CALL, candidates[2].primarySource)
+        assertFalse(candidates[4].usePcm)
+    }
+
+    @Test
     fun accessibilityArmedLabelsCubeHelperCandidate() {
         val candidates = RecordingPlan.buildCandidates(accessibilityArmed = true)
         assertEquals(RecordingPlan.CaptureKind.MIC_A11Y, candidates[2].kind)

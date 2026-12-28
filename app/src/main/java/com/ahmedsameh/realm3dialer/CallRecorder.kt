@@ -152,8 +152,28 @@ object CallRecorder {
                 previousAudioMode = null
             }
 
+            // Speakerphone-first planning (v1.2.0): when the call is on the
+            // loudspeaker — or the opt-in auto-speaker option is about to put
+            // it there — switch the route BEFORE choosing and opening a
+            // capture candidate, and let RecordingPlan order the plain
+            // microphone first with platform AEC/NS disabled. Previously the
+            // route was switched only after recording had already started on
+            // the earpiece path, and VOICE_CALL uplink-only audio could lock
+            // in a one-sided "direct line" recording.
+            val route = CallSession.audioState?.route
+            val onSpeakerNow = route == CallAudioState.ROUTE_SPEAKER
+            val willAutoSpeaker = DialPrefs(context).autoSpeakerOnRecord &&
+                route == CallAudioState.ROUTE_EARPIECE
+            if (willAutoSpeaker) {
+                CallSession.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                // Give the telephony audio path a moment to settle on the
+                // loudspeaker before the microphone stream opens.
+                runCatching { Thread.sleep(400L) }
+            }
+            val onSpeaker = onSpeakerNow || willAutoSpeaker
+
             val armed = RecorderAccessibilityService.isArmed(context)
-            candidateQueue = RecordingPlan.buildCandidates(armed)
+            candidateQueue = RecordingPlan.buildCandidates(armed, onSpeaker)
             var startedIndex = -1
             for ((index, attempt) in candidateQueue.withIndex()) {
                 if (startCandidateLocked(context, attempt, number)) {
@@ -171,6 +191,7 @@ object CallRecorder {
             CallSession.logDiagnostic(
                 "recorder started idx=$startedIndex kind=${currentCandidate?.kind} " +
                     "micOnly=${currentCandidate?.micOnly} armed=$armed mode=$initialMode " +
+                    "onSpeaker=$onSpeaker route=$route effectsOff=${pcmRecorder?.callEffectsDisabledCount ?: -1} " +
                     "internal=${selectedFolderUri(context) == null}"
             )
             announceMicOnlyIfNeeded(context, currentCandidate!!)
@@ -205,6 +226,7 @@ object CallRecorder {
                 secondarySource = attempt.secondarySource,
                 sampleRate = attempt.sampleRate,
                 enableAgc = attempt.enableAgc,
+                disableCallEffects = attempt.disableCallEffects,
                 targetFile = target.file,
                 targetUri = target.uri,
                 targetDescriptor = target.descriptor

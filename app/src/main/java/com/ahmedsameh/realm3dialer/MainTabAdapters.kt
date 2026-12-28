@@ -28,7 +28,11 @@ data class RecentRow(
 data class ContactRow(
     val name: String,
     val number: String,
-    val photoUri: Uri?
+    val photoUri: Uri?,
+    val contactId: Long = -1L,
+    val source: ContactSource = ContactSource.UNKNOWN,
+    val accountName: String? = null,
+    val typeLabel: String? = null
 )
 
 /**
@@ -344,6 +348,7 @@ class ContactAdapter(
         val avatar: TextView,
         val name: TextView,
         val number: TextView,
+        val source: TextView,
         val quickCall: ImageButton
     )
 
@@ -417,8 +422,19 @@ class ContactAdapter(
                 textDirection = View.TEXT_DIRECTION_LTR
                 setTextColor(context.getColor(R.color.on_surface_variant))
             }
+            val source = TextView(context).apply {
+                textSize = 11.5f
+                typeface = UiKit.arabic(context, bold = false)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setTextColor(context.getColor(R.color.accent))
+                visibility = View.GONE
+            }
             texts.addView(name)
             texts.addView(number)
+            texts.addView(source)
             cardView.addView(
                 texts,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -458,7 +474,7 @@ class ContactAdapter(
                     )
                 )
             }
-            holder = Holder(cardView, photo, avatar, name, number, quickCall)
+            holder = Holder(cardView, photo, avatar, name, number, source, quickCall)
             wrapper.tag = holder
         }
 
@@ -468,6 +484,12 @@ class ContactAdapter(
         holder.photo.contentDescription = "صورة ${row.name}"
         holder.name.text = row.name
         holder.number.text = row.number
+        val sourceText = buildString {
+            append(ContactSources.label(row.source))
+            row.typeLabel?.takeIf { it.isNotBlank() }?.let { append(" • "); append(it) }
+        }
+        holder.source.text = sourceText
+        holder.source.visibility = View.VISIBLE
 
         val sanitized = NumberSanitizer.sanitize(row.number)
         if (NumberSanitizer.isDialable(sanitized)) {
@@ -485,7 +507,7 @@ class ContactAdapter(
             UiKit.tapHaptic(it)
             onRowTap(row)
         }
-        holder.cardView.contentDescription = "${row.name}، ${row.number}"
+        holder.cardView.contentDescription = "${row.name}، ${row.number}، ${ContactSources.label(row.source)}"
         return wrapper
     }
 }

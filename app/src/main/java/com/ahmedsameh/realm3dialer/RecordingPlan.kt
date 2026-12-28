@@ -7,9 +7,9 @@ package com.ahmedsameh.realm3dialer
  * (`VOICE_CALL` / `VOICE_DOWNLINK`) requires the signature-level
  * `CAPTURE_AUDIO_OUTPUT` permission, which ordinary sideloaded apps cannot
  * hold. On such devices those sources either fail to open or — worse —
- * open successfully and deliver digital silence. A recorder that commits
- * to the first source that merely *opens* therefore records silence (or a
- * single acoustic side) while claiming success.
+ * open successfully and deliver digital silence (or uplink-only audio).
+ * A recorder that commits to the first source that merely *opens* therefore
+ * records silence (or one side) while claiming success.
  *
  * The plan is a short ordered candidate list. [CallRecorder] tries them in
  * order and *verifies actual non-zero audio* shortly after each start; a
@@ -17,6 +17,20 @@ package com.ahmedsameh.realm3dialer
  * Microphone candidates are always labelled honestly as microphone-only:
  * the other party is then only picked up acoustically through the
  * earpiece/speaker, never as a digital line recording.
+ *
+ * Speakerphone ordering (v1.2.0): when the far end is played through the
+ * loudspeaker, the platform voice-processing chain (AEC/NS) treats that
+ * loudspeaker audio as echo of the user's own voice and cancels it in the
+ * microphone capture — the other party ends up "practically absent" even
+ * with the speaker on. Two defences, both applied here:
+ *  1. Every microphone PCM candidate sets [CaptureCandidate.disableCallEffects]
+ *     so [AudioPcmRecorder] explicitly disables AcousticEchoCanceler,
+ *     NoiseSuppressor and AutomaticGainControl on its audio session.
+ *  2. When the call is on the speakerphone (or the auto-speaker option is
+ *     about to switch it there), the plain microphone candidate goes first
+ *     — ahead of VOICE_CALL, whose non-zero uplink-only audio on some ROMs
+ *     would otherwise pass verification and lock in a one-sided recording
+ *     mislabelled as a direct line.
  */
 object RecordingPlan {
 
@@ -43,47 +57,58 @@ object RecordingPlan {
         val enableAgc: Boolean,
         val label: String,
         /** True when only the microphone is captured (other side acoustic only). */
-        val micOnly: Boolean
+        val micOnly: Boolean,
+        /**
+         * True for microphone captures: explicitly disable the platform
+         * AEC/NS/AGC effects on this audio session so far-end speakerphone
+         * audio is not cancelled as "echo" of the near-end voice.
+         */
+        val disableCallEffects: Boolean = false
     )
 
-    fun buildCandidates(accessibilityArmed: Boolean): List<CaptureCandidate> = listOf(
-        // 1) Digital line capture. Kept first because some ROMs still route
-        //    it to apps; the watchdog discards it if it delivers silence.
-        CaptureCandidate(
+    fun buildCandidates(accessibilityArmed: Boolean): List<CaptureCandidate> = buildCandidates(accessibilityArmed, onSpeaker = false)
+
+    fun buildCandidates(accessibilityArmed: Boolean, onSpeaker: Boolean): List<CaptureCandidate> {
+        val micKind = if (accessibilityArmed) CaptureKind.MIC_A11Y else CaptureKind.MIC
+        val micLabel = if (accessibilityArmed) "ميكروفون (Cube Helper)" else "ميكروفون معزّز"
+        // Plain microphone first on speakerphone: least platform voice
+        // processing, and the software AGC/high-pass stack in
+        // AudioPcmRecorder lifts the quiet far end picked up acoustically.
+        val plainMic = CaptureCandidate(
+            micKind, SRC_MIC, null,
+            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            label = if (onSpeaker) "$micLabel + مكبر" else micLabel,
+            micOnly = true, disableCallEffects = true
+        )
+        val recognitionMic = CaptureCandidate(
+            micKind, SRC_VOICE_RECOGNITION, null,
+            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            label = micLabel,
+            micOnly = true, disableCallEffects = true
+        )
+        val digitalLine = CaptureCandidate(
             CaptureKind.DIGITAL_LINE, SRC_VOICE_CALL, null,
             usePcm = true, sampleRate = 16_000, enableAgc = false,
-            label = "الخط المباشر", micOnly = false
-        ),
-        // 2) Downlink + microphone dual track (verified on its primary track).
-        CaptureCandidate(
+            label = "الخط المباشر", micOnly = false, disableCallEffects = false
+        )
+        val dualTrack = CaptureCandidate(
             CaptureKind.DUAL_DOWNLINK_MIC, SRC_VOICE_DOWNLINK, SRC_MIC,
             usePcm = true, sampleRate = 16_000, enableAgc = false,
-            label = "خط + ميكروفون", micOnly = false
-        ),
-        // 3) Voice-recognition microphone with AGC. When our own
-        //    accessibility service is enabled and connected (Cube Helper
-        //    mode), Android 10's audio policy treats this process as a
-        //    privileged accessibility UID that may capture during a call.
-        CaptureCandidate(
-            if (accessibilityArmed) CaptureKind.MIC_A11Y else CaptureKind.MIC,
-            SRC_VOICE_RECOGNITION, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = true,
-            label = if (accessibilityArmed) "ميكروفون (Cube Helper)" else "ميكروفون معزّز",
-            micOnly = true
-        ),
-        // 4) Plain microphone with AGC (speakerphone-friendly acoustic path).
-        CaptureCandidate(
-            CaptureKind.MIC, SRC_MIC, null,
-            usePcm = true, sampleRate = 16_000, enableAgc = true,
-            label = "ميكروفون معزّز", micOnly = true
-        ),
-        // 5) Last resort: MediaRecorder microphone (unverifiable in advance).
-        CaptureCandidate(
+            label = "خط + ميكروفون", micOnly = false, disableCallEffects = true
+        )
+        // Last resort: MediaRecorder microphone (effects not controllable;
+        // unverifiable in advance, hence only reached if PCM cannot open).
+        val mediaRecorderMic = CaptureCandidate(
             CaptureKind.MIC, SRC_MIC, null,
             usePcm = false, sampleRate = 16_000, enableAgc = false,
-            label = "ميكروفون", micOnly = true
+            label = "ميكروفون", micOnly = true, disableCallEffects = false
         )
-    )
+        return if (onSpeaker) {
+            listOf(plainMic, recognitionMic, digitalLine, dualTrack, mediaRecorderMic)
+        } else {
+            listOf(digitalLine, dualTrack, recognitionMic, plainMic, mediaRecorderMic)
+        }
+    }
 
     /**
      * Whether a started candidate has proven it carries real audio.
@@ -98,3 +123,4 @@ object RecordingPlan {
             else -> peakAmplitude > 0
         }
 }
+

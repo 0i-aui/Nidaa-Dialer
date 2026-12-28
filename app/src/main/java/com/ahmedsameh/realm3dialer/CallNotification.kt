@@ -170,17 +170,20 @@ object CallNotification {
         val rejectIntent = actionIntent(context, ACTION_REJECT, notificationId, 2)
         val endIntent = actionIntent(context, ACTION_END, notificationId, 3)
 
-        val stateLine = when {
-            ringing -> "مكالمة واردة"
-            call.state == Call.STATE_DIALING ||
-                call.state == Call.STATE_CONNECTING -> "جارٍ الاتصال…"
-            call.state == Call.STATE_HOLDING -> "المكالمة في الانتظار"
-            else -> "مكالمة جارية"
+        // Connect-time aware (v1.2.0): a ROM that keeps reporting
+        // STATE_DIALING after the far end answered must not leave the
+        // notification stuck on "جارٍ الاتصال…" either.
+        val stateLine = if (ringing) {
+            "مكالمة واردة"
+        } else {
+            CallStatusLabel.label(call.state, (details?.connectTimeMillis ?: 0L) > 0L)
         }
         val fsiDeniedHint = if (ringing && !canUseFullScreenIntent(context)) {
             " • إذن ملء الشاشة مغلق"
         } else ""
-        val recSuffix = if (CallRecorder.isRecording && call.state == Call.STATE_ACTIVE) {
+        val recSuffix = if (CallRecorder.isRecording &&
+            (call.state == Call.STATE_ACTIVE || (details?.connectTimeMillis ?: 0L) > 0L)
+        ) {
             when {
                 CallRecorder.silenceWarning -> " • تنبيه: التسجيل صامت"
                 CallRecorder.downlinkSilentWarning -> " • تنبيه: صوت الطرف الآخر صامت"
@@ -194,7 +197,7 @@ object CallNotification {
         val publicVersion = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(stateLine)
-            .setContentText("متصل")
+            .setContentText("التفاصيل مخفية")
             .setContentIntent(openIntent)
             .build()
 

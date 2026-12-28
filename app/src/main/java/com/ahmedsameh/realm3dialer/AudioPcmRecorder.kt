@@ -5,6 +5,10 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -23,6 +27,10 @@ import kotlin.math.sqrt
  * - Supports direct line sources (VOICE_CALL / VOICE_DOWNLINK + MIC dual-track mixing)
  * - Includes optional 120 Hz high-pass filter + adaptive software AGC + soft limiter
  *   for acoustic/speakerphone capture so quiet remote speech is boosted cleanly
+ * - When [disableCallEffects] is set, explicitly disables the platform AEC/NS/AGC
+ *   audio effects on each capture session: in call audio mode those effects treat
+ *   far-end audio played through the loudspeaker as echo of the near-end voice and
+ *   cancel it, which made the other party practically absent in microphone recordings
  * - Tracks live RMS level (0f..1f) and peak amplitude for silence detection
  * - Writes a clean RIFF/WAVE header patched on stop (works on both File and SAF descriptors)
  */
@@ -32,6 +40,7 @@ class AudioPcmRecorder(
     private val secondarySource: Int?,
     private val sampleRate: Int,
     private val enableAgc: Boolean,
+    private val disableCallEffects: Boolean = false,
     private val targetFile: File?,
     private val targetUri: Uri?,
     private val targetDescriptor: ParcelFileDescriptor?
@@ -39,6 +48,11 @@ class AudioPcmRecorder(
     private val running = AtomicBoolean(false)
     private var primaryRecord: AudioRecord? = null
     private var secondaryRecord: AudioRecord? = null
+    private val callEffects = mutableListOf<AudioEffect>()
+
+    /** How many platform call effects were found and explicitly disabled. */
+    @Volatile var callEffectsDisabledCount: Int = 0
+        private set
     private var workerThread: Thread? = null
 
     @Volatile var peakAmplitude: Int = 0
@@ -58,11 +72,17 @@ class AudioPcmRecorder(
         if (minBuf <= 0) return false
         val bufferBytes = (minBuf * 2).coerceAtLeast(sampleRate / 5 * 2) // >= ~200ms
 
-        val rec1 = createAudioRecord(primarySource, sampleRate, channelConfig, encoding, bufferBytes)
-            ?: return false
+        val rec1 = createAudioRecord(
+            primarySource, sampleRate, channelConfig, encoding, bufferBytes,
+            disableCallEffects, callEffects
+        ) ?: return false
         val rec2 = secondarySource?.let { src ->
-            createAudioRecord(src, sampleRate, channelConfig, encoding, bufferBytes)
+            createAudioRecord(
+                src, sampleRate, channelConfig, encoding, bufferBytes,
+                disableCallEffects, callEffects
+            )
         }
+        callEffectsDisabledCount = callEffects.size
         if (secondarySource != null && rec2 == null) {
             // Dual-track was requested but the secondary track did not open:
             // fail the attempt so the caller falls back honestly instead of
@@ -211,6 +231,9 @@ class AudioPcmRecorder(
     }
 
     private fun releaseRecordsOnly(): Boolean {
+        callEffects.forEach { runCatching { it.release() } }
+        callEffects.clear()
+        callEffectsDisabledCount = 0
         runCatching { primaryRecord?.release() }
         runCatching { secondaryRecord?.release() }
         primaryRecord = null
@@ -240,18 +263,50 @@ class AudioPcmRecorder(
 
     companion object {
         @SuppressLint("MissingPermission")
+        /**
+         * Finds the platform AEC/NS/AGC effects for [rec]'s audio session and
+         * disables them. Unsupported effects (common on MediaTek HALs, where
+         * processing may be baked into the stream path instead) are skipped.
+         */
+        private fun disableCallEffectsOn(rec: AudioRecord, sink: MutableList<AudioEffect>) {
+            val sessionId = rec.audioSessionId.takeIf { it > 0 } ?: return
+            runCatching {
+                AcousticEchoCanceler.create(sessionId)?.let {
+                    it.enabled = false
+                    sink.add(it)
+                }
+            }
+            runCatching {
+                NoiseSuppressor.create(sessionId)?.let {
+                    it.enabled = false
+                    sink.add(it)
+                }
+            }
+            runCatching {
+                AutomaticGainControl.create(sessionId)?.let {
+                    it.enabled = false
+                    sink.add(it)
+                }
+            }
+        }
+
         private fun createAudioRecord(
             source: Int,
             sampleRate: Int,
             channelConfig: Int,
             encoding: Int,
-            bufferBytes: Int
+            bufferBytes: Int,
+            disableCallEffects: Boolean = false,
+            effectsSink: MutableList<AudioEffect>? = null
         ): AudioRecord? {
             return try {
                 val rec = AudioRecord(source, sampleRate, channelConfig, encoding, bufferBytes)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     runCatching { rec.release() }
                     return null
+                }
+                if (disableCallEffects && effectsSink != null) {
+                    disableCallEffectsOn(rec, effectsSink)
                 }
                 rec.startRecording()
                 if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {

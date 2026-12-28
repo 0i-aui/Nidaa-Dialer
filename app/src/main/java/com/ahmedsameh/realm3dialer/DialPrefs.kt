@@ -74,6 +74,16 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_SPEAKER_ON_RECORD, false)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_SPEAKER_ON_RECORD, value).apply() }
 
+    /**
+     * When the dialpad opens and the clipboard holds a phone-like number,
+     * show a tappable "paste" suggestion pill. On by default; the clipboard
+     * is only read in the foreground while the dialpad is visible, nothing
+     * is pasted automatically, and its contents are never logged or stored.
+     */
+    var clipboardSuggestionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_SUGGESTION, true)
+        set(value) { prefs.edit().putBoolean(KEY_CLIPBOARD_SUGGESTION, value).apply() }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -84,7 +94,8 @@ class DialPrefs(context: Context) {
         KEY_SWIPE_RIGHT_ANSWER to swipeRightToAnswer.toString(),
         KEY_AUTO_RECORD to autoRecordCalls.toString(),
         KEY_CUBE_HELPER_MODE to cubeHelperModeEnabled.toString(),
-        KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString()
+        KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString(),
+        KEY_CLIPBOARD_SUGGESTION to clipboardSuggestionEnabled.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -116,6 +127,9 @@ class DialPrefs(context: Context) {
         values[KEY_AUTO_SPEAKER_ON_RECORD]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_AUTO_SPEAKER_ON_RECORD, it)
         }
+        values[KEY_CLIPBOARD_SUGGESTION]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_CLIPBOARD_SUGGESTION, it)
+        }
         editor.apply()
     }
 
@@ -141,5 +155,6 @@ class DialPrefs(context: Context) {
         private const val KEY_SWIPE_RIGHT_ANSWER = "swipe_right_to_answer"
         private const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
         private const val KEY_AUTO_SPEAKER_ON_RECORD = "auto_speaker_on_record"
+        private const val KEY_CLIPBOARD_SUGGESTION = "clipboard_suggestion_enabled"
     }
 }

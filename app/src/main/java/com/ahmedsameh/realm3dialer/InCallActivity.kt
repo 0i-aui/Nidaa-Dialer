@@ -950,18 +950,7 @@ class InCallActivity : Activity() {
 
         // State + SIM badge
         val simLabel = if (keyguardLocked) null else TelecomHelper.accountLabel(this, details?.accountHandle)
-        val direction = when (details?.callDirection) {
-            Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
-            Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
-            else -> "مكالمة"
-        }
-        val newStateText = "$direction • ${stateName(call.state)}"
-        if (newStateText != lastStateText) {
-            val first = lastStateText == null
-            lastStateText = newStateText
-            if (first) stateText.text = newStateText
-            else UiMotion.fadeSwap(stateText) { stateText.text = newStateText }
-        }
+        refreshStateText(call)
         if (!simLabel.isNullOrBlank()) {
             simBadge.text = simLabel
             simBadge.visibility = View.VISIBLE
@@ -981,7 +970,7 @@ class InCallActivity : Activity() {
             } else {
                 val summary = others.joinToString("، ") { other ->
                     val otherNumber = other.details?.handle?.schemeSpecificPart ?: "رقم مخفي"
-                    "$otherNumber (${stateName(other.state)})"
+                    "$otherNumber (${stateName(other.state, (other.details?.connectTimeMillis ?: 0L) > 0L)})"
                 }
                 "$summary • اضغط للتبديل"
             }
@@ -1236,6 +1225,7 @@ class InCallActivity : Activity() {
                 if (::speakerHintBanner.isInitialized) speakerHintBanner.visibility = View.GONE
             }
         }
+        refreshStateText(call)
         val connectTime = call.details?.connectTimeMillis ?: 0L
         if (connectTime <= 0L || call.state == Call.STATE_RINGING) {
             durationText.text = ""
@@ -1249,17 +1239,28 @@ class InCallActivity : Activity() {
         durationText.text = CallDuration.format(elapsed)
     }
 
-    private fun stateName(state: Int): String = when (state) {
-        Call.STATE_NEW -> "جديدة"
-        Call.STATE_RINGING -> "مكالمة واردة…"
-        Call.STATE_DIALING -> "جارٍ الاتصال…"
-        Call.STATE_ACTIVE -> "نشطة"
-        Call.STATE_HOLDING -> "في الانتظار"
-        Call.STATE_DISCONNECTING -> "جارٍ الإنهاء"
-        Call.STATE_DISCONNECTED -> "انتهت"
-        Call.STATE_CONNECTING -> "جارٍ التوصيل…"
-        Call.STATE_SELECT_PHONE_ACCOUNT -> "اختيار الشريحة"
-        else -> "حالة $state"
+    private fun stateName(state: Int, hasConnectTime: Boolean = false): String =
+        CallStatusLabel.label(state, hasConnectTime)
+
+    private fun stateTextOf(call: Call): String {
+        val direction = when (call.details?.callDirection) {
+            Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
+            Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
+            else -> "مكالمة"
+        }
+        val hasConnectTime = (call.details?.connectTimeMillis ?: 0L) > 0L
+        return "$direction • ${CallStatusLabel.label(call.state, hasConnectTime)}"
+    }
+
+    private fun refreshStateText(call: Call) {
+        if (!::stateText.isInitialized) return
+        val newStateText = stateTextOf(call)
+        if (newStateText != lastStateText) {
+            val first = lastStateText == null
+            lastStateText = newStateText
+            if (first) stateText.text = newStateText
+            else UiMotion.fadeSwap(stateText) { stateText.text = newStateText }
+        }
     }
 
     private fun dp(value: Int): Int = UiKit.dp(this, value)

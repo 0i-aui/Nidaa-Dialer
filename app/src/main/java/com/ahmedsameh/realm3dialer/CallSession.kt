@@ -121,7 +121,6 @@ object CallSession {
                             appContext?.let { ctx ->
                                 if (CallRecorder.start(ctx, c.details?.handle?.schemeSpecificPart)) {
                                     recordingCall = c
-                                    applyAutoSpeakerOnRecord()
                                 }
                             }
                         }
@@ -154,7 +153,6 @@ object CallSession {
                 appContext?.let { ctx ->
                     if (CallRecorder.start(ctx, call.details?.handle?.schemeSpecificPart)) {
                         recordingCall = call
-                        applyAutoSpeakerOnRecord()
                     }
                 }
             }
@@ -281,22 +279,6 @@ object CallSession {
         }
     }
 
-    /**
-     * Opt-in: when a recording starts from the microphone, switch the call
-     * to speakerphone so the other party is picked up acoustically. Only
-     * from the earpiece route — never steals Bluetooth/headset routes.
-     */
-    private fun applyAutoSpeakerOnRecord() {
-        runCatching {
-            if (prefs?.autoSpeakerOnRecord == true &&
-                audioState?.route == CallAudioState.ROUTE_EARPIECE
-            ) {
-                setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-                logDiagnostic("auto speaker on for microphone recording")
-            }
-        }
-    }
-
     fun toggleRecording(context: Context): Boolean {
         val result: Boolean
         val snapshot: NotifySnapshot
@@ -325,7 +307,9 @@ object CallSession {
             }
         }
         dispatchSnapshot(snapshot)
-        if (result) applyAutoSpeakerOnRecord()
+        // Note: the opt-in auto-speaker switch now happens inside
+        // CallRecorder.start, BEFORE a capture candidate is chosen/opened
+        // (v1.2.0) — switching after the recorder started came too late.
         return result
     }
 
