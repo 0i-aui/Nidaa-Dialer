@@ -76,6 +76,39 @@ object UiKit {
     fun dpF(context: Context, value: Float): Float =
         value * context.resources.displayMetrics.density
 
+    @Volatile
+    private var cachedThemePreset: Int = DialPrefs.THEME_SAPPHIRE
+
+    fun syncTheme(context: Context) {
+        cachedThemePreset = DialPrefs(context).accentTheme
+    }
+
+    fun themedColor(context: Context, resId: Int): Int =
+        resolveColor(context, resId, cachedThemePreset)
+
+    private fun isNightMode(context: Context): Boolean =
+        (context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    fun resolveColor(context: Context, resId: Int, themePreset: Int): Int {
+        if (themePreset == DialPrefs.THEME_SAPPHIRE) return context.getColor(resId)
+        val night = isNightMode(context)
+        val accent = when (themePreset) {
+            DialPrefs.THEME_EMERALD -> if (night) 0xFF059669.toInt() else 0xFF047857.toInt()
+            DialPrefs.THEME_INDIGO -> if (night) 0xFF4F46E5.toInt() else 0xFF4338CA.toInt()
+            DialPrefs.THEME_AMBER -> if (night) 0xFFD97706.toInt() else 0xFFB45309.toInt()
+            else -> return context.getColor(resId)
+        }
+        return when (resId) {
+            R.color.accent,
+            R.color.incall_tile_active -> accent
+            R.color.accent_container -> (accent and 0x00FFFFFF) or (if (night) 0x3A000000 else 0x1E000000)
+            R.color.accent_ripple -> (accent and 0x00FFFFFF) or 0x33000000
+            else -> context.getColor(resId)
+        }
+    }
+
     fun rounded(
         context: Context,
         fill: Int,

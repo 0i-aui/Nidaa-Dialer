@@ -1,0 +1,40 @@
+package com.ahmedsameh.realm3dialer
+
+/**
+ * Safe, dependency-free key=value backup serializer for non-sensitive
+ * preferences (themes, toggles, gestures). Never exports phone numbers,
+ * contacts, call logs, or recordings.
+ */
+object SettingsBackup {
+
+    private const val HEADER = "MUTASIL_BACKUP_V1"
+
+    fun serialize(values: Map<String, String>): String = buildString {
+        append(HEADER).append('\n')
+        values.toSortedMap().forEach { (k, v) ->
+            append(k).append('=').append(v).append('\n')
+        }
+    }
+
+    fun parse(content: String): Map<String, String>? {
+        val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty() || lines.first() != HEADER) return null
+        val map = mutableMapOf<String, String>()
+        lines.drop(1).forEach { line ->
+            val idx = line.indexOf('=')
+            if (idx > 0 && idx < line.length - 1) {
+                map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+            }
+        }
+        return map
+    }
+}
+
+object QuickReplyHelper {
+    val defaultReplies = listOf(
+        "أنا في اجتماع حاليًا، هكلمك بعد شوية.",
+        "مش قادر أرد دلوقتي، ابعتلي رسالة لو ضروري.",
+        "هتواصل معاك في أقرب وقت.",
+        "أنا بسوق دلوقتي، هكلمك لما أوصل."
+    )
+}

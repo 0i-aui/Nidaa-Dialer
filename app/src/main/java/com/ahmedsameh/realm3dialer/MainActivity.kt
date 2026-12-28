@@ -43,14 +43,16 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.util.concurrent.Executors
 
 /**
- * Redesigned «نداء» dialer shell: One UI × Material 3 Expressive spirit
+ * Redesigned «متصل» dialer shell: One UI × Material 3 Expressive spirit
  * with bundled Cairo (Arabic) + Plus Jakarta Sans (numerals), semantic
  * light/dark surfaces, edge-to-edge WindowInsets, tinted pill bottom nav,
  * sticky ListView adapters, debounced background lookups, and a floating
@@ -65,54 +67,36 @@ class MainActivity : Activity() {
     private lateinit var titleText: TextView
     private lateinit var subtitleText: TextView
     private lateinit var headerDivider: View
-    private lateinit var activeCallBar: LinearLayout
-    private lateinit var activeCallBarTitle: TextView
-    private lateinit var activeCallBarSub: TextView
     private lateinit var snackbarView: TextView
 
     // Dialpad
     private lateinit var setupCard: LinearLayout
     private lateinit var setupText: TextView
-    private lateinit var setupDetailsContainer: LinearLayout
-    private lateinit var setupPrimaryButton: Button
-    private lateinit var setupExpandButton: TextView
     private lateinit var setupDefaultButton: Button
     private lateinit var setupPermissionsButton: Button
     private lateinit var setupNotificationsButton: Button
     private lateinit var setupFullScreenButton: Button
-    private var setupExpanded = false
     private lateinit var numberInput: EditText
     private lateinit var dialpadMatchPill: LinearLayout
     private lateinit var dialpadMatchText: TextView
-    private lateinit var dialpadAddContactPill: LinearLayout
+    private lateinit var dialpadSaveContactPill: LinearLayout
     private lateinit var simButton: LinearLayout
     private lateinit var simButtonText: TextView
-    private lateinit var simSwitchButton: FrameLayout
-    private lateinit var simSwitchIcon: ImageView
-    private lateinit var simSwitchBadge: TextView
-    private lateinit var callButtonSimLabel: TextView
     private lateinit var messageStatus: TextView
-    private lateinit var backspaceButton: ImageButton
     private var matchedContactRow: ContactRow? = null
 
     // More / settings / recordings
     private lateinit var diagnosticsText: TextView
     private lateinit var copyDiagnosticsButton: Button
+    private lateinit var shareDiagnosticsButton: Button
     private lateinit var proximitySwitch: Switch
-    private lateinit var announceCallerSwitch: Switch
-    private lateinit var announceUnknownSwitch: Switch
-    private lateinit var announceSilentSwitch: Switch
-    private lateinit var announceLockSwitch: Switch
-    private lateinit var announceRepeatButton: Button
-    private lateinit var announceStatusText: TextView
-    private lateinit var announceDownloadButton: Button
+    private lateinit var quietIncomingSwitch: Switch
+    private lateinit var announceCallerButton: Button
+    private lateinit var swipeDirectionButton: Button
+    private lateinit var blockedNumbersButton: Button
+    private lateinit var themeButton: Button
     private lateinit var autoRecordSwitch: Switch
-    private lateinit var speakerAssistSwitch: Switch
-    private lateinit var boostVolumeSwitch: Switch
-    private lateinit var cubeHelperSwitch: Switch
-    private lateinit var cubeAutoSwitch: Switch
-    private lateinit var recordingSourceButton: Button
-    private lateinit var probeSourcesButton: Button
+    private lateinit var lockRecordingsSwitch: Switch
     private lateinit var recorderHelperButton: Button
     private lateinit var recordingFolderButton: Button
     private lateinit var recordingsHeader: TextView
@@ -135,6 +119,8 @@ class MainActivity : Activity() {
     private lateinit var recentsEmptyAction: Button
     private lateinit var recentsAllButton: Button
     private lateinit var recentsMissedButton: Button
+    private lateinit var recentsSearch: EditText
+    private lateinit var recentsClearButton: ImageButton
     private var recentsMissedOnly = false
     private var recentsAnimatedOnce = false
     private var allRecentRows: List<RecentRow> = emptyList()
@@ -143,8 +129,6 @@ class MainActivity : Activity() {
     // Contacts
     private lateinit var contactsList: ListView
     private lateinit var contactsAdapter: ContactAdapter
-    private lateinit var favoritesScroll: android.widget.HorizontalScrollView
-    private lateinit var favoritesRow: LinearLayout
     private lateinit var contactsEmptyBox: LinearLayout
     private lateinit var contactsEmptyTitle: TextView
     private lateinit var contactsEmptyBody: TextView
@@ -160,8 +144,9 @@ class MainActivity : Activity() {
     private lateinit var contactDetailPhoto: ImageView
     private lateinit var contactDetailName: TextView
     private lateinit var contactDetailNumber: TextView
-    private lateinit var contactDetailFavIcon: ImageView
-    private lateinit var contactDetailFavLabel: TextView
+    private lateinit var contactDetailBlockIcon: ImageView
+    private lateinit var contactDetailBlockLabel: TextView
+    private var contactDetailIsBlocked = false
     private var contactDetailRow: ContactRow? = null
 
     // Runtime state
@@ -172,37 +157,23 @@ class MainActivity : Activity() {
     private var simPromptedForGoneKey: String? = null
     private var suppressSwitchCallbacks = false
     private var recordingsLoadGen = 0
+    private var recordingsUnlockedThisSession = false
+    private var awaitingCredentialUnlock = false
 
     // Audio playback
     private var mediaPlayer: MediaPlayer? = null
     private var playingPath: String? = null
     private var activePlayButton: Button? = null
-    private var activePlaySeekBar: android.widget.SeekBar? = null
-    private var isSeeking = false
+    private var activePlayProgress: ProgressBar? = null
     private val recordingPlayButtons = mutableMapOf<String, Button>()
-    private val recordingSeekBars = mutableMapOf<String, android.widget.SeekBar>()
+    private val recordingProgressBars = mutableMapOf<String, ProgressBar>()
     private val recordingMetaCache = LruCache<String, Pair<String?, Long>>(100)
 
-    // Concurrency: keep fast UI lookups separate from slower SAF/media I/O
-    private val bgExecutor = Executors.newFixedThreadPool(2)
-    private val mediaExecutor = Executors.newSingleThreadExecutor()
+    // Concurrency
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var dialpadLookupRunnable: Runnable? = null
     private var snackbarHideRunnable: Runnable? = null
-    private val activeCallListener: () -> Unit = {
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) refreshActiveCallBar()
-        }
-    }
-    private val activeCallTicker = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed) return
-            refreshActiveCallBar()
-            if (CallSession.currentCall != null) {
-                uiHandler.postDelayed(this, 1000L)
-            }
-        }
-    }
     private val playbackTicker = object : Runnable {
         override fun run() {
             val mp = mediaPlayer
@@ -215,11 +186,10 @@ class MainActivity : Activity() {
                         val pos = CallDuration.format(posMs)
                         val dur = CallDuration.format(durMs)
                         btn.text = "إيقاف • $pos / $dur"
-                        if (!isSeeking) {
-                            activePlaySeekBar?.progress =
-                                ((posMs * 1000L) / durMs).toInt().coerceIn(0, 1000)
+                        activePlayProgress?.let { bar ->
+                            bar.progress = ((posMs * 1000L) / durMs).toInt().coerceIn(0, 1000)
                         }
-                        uiHandler.postDelayed(this, 300L)
+                        uiHandler.postDelayed(this, 350L)
                     }
                 } catch (_: IllegalStateException) {
                 }
@@ -229,6 +199,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UiKit.syncTheme(this)
         UiKit.enableEdgeToEdge(window)
         CallSession.bind(this)
         prefs = DialPrefs(this)
@@ -252,33 +223,25 @@ class MainActivity : Activity() {
         if (::proximitySwitch.isInitialized) {
             proximitySwitch.isChecked = prefs.disableProximityScreenOff
         }
+        if (::quietIncomingSwitch.isInitialized) {
+            quietIncomingSwitch.isChecked = prefs.quietIncomingMode
+        }
         if (::autoRecordSwitch.isInitialized) {
             autoRecordSwitch.isChecked =
                 prefs.autoRecordCalls && CallRecorder.hasPermission(this)
         }
-        if (::speakerAssistSwitch.isInitialized) {
-            speakerAssistSwitch.isChecked = prefs.speakerAssistOnRecord
-        }
-        if (::boostVolumeSwitch.isInitialized) {
-            boostVolumeSwitch.isChecked = prefs.boostSpeakerVolumeOnRecord
-        }
-        if (::cubeHelperSwitch.isInitialized) {
-            cubeHelperSwitch.isChecked = prefs.cubeHelperModeEnabled
-        }
-        if (::cubeAutoSwitch.isInitialized) {
-            cubeAutoSwitch.isChecked = prefs.cubeAutoSwitchOnSilence
-        }
-        if (::announceCallerSwitch.isInitialized) {
-            announceCallerSwitch.isChecked = prefs.announceCallerEnabled
-            announceUnknownSwitch.isChecked = prefs.announceCallerUnknown
-            announceSilentSwitch.isChecked = prefs.announceRespectSilent
-            announceLockSwitch.isChecked = prefs.announceHideOnLockScreen
-            announceRepeatButton.text = "تكرار النطق: ${repeatLabel(prefs.announceRepeatCount)}"
-            refreshAnnouncerStatus()
+        if (::lockRecordingsSwitch.isInitialized) {
+            lockRecordingsSwitch.isChecked = prefs.lockRecordings
         }
         suppressSwitchCallbacks = false
-        if (::recordingSourceButton.isInitialized) {
-            refreshRecordingSourceButton()
+        if (::announceCallerButton.isInitialized) {
+            announceCallerButton.text = "نطق اسم المتصل: ${MainDialogs.announceModeLabel(prefs.announceCallerMode)}"
+        }
+        if (::swipeDirectionButton.isInitialized) {
+            swipeDirectionButton.text = "اتجاه السحب للرد: ${if (prefs.swipeRightToAnswer) "يمينًا" else "يسارًا"}"
+        }
+        if (::themeButton.isInitialized) {
+            themeButton.text = "لون التطبيق: ${MainDialogs.themeLabel(prefs.accentTheme)}"
         }
         if (::recorderHelperButton.isInitialized) {
             refreshRecorderHelperButton()
@@ -286,27 +249,27 @@ class MainActivity : Activity() {
         if (::recordingFolderButton.isInitialized) {
             recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
         }
+        if (activeTab == TAB_DIALPAD && ::numberInput.isInitialized) {
+            scheduleDialpadMatch(numberInput.text?.toString())
+        }
         if (activeTab == TAB_RECENTS) loadRecents()
         if (activeTab == TAB_CONTACTS) loadContacts()
         if (activeTab == TAB_MORE) refreshRecordings()
-        CallSession.addListener(activeCallListener)
-        refreshActiveCallBar()
     }
 
-    override fun onPause() {
-        CallSession.removeListener(activeCallListener)
-        uiHandler.removeCallbacks(activeCallTicker)
-        super.onPause()
+    override fun onStop() {
+        super.onStop()
+        if (!awaitingCredentialUnlock && !isChangingConfigurations) {
+            recordingsUnlockedThisSession = false
+            if (prefs.lockRecordings) stopPlayback()
+        }
     }
 
     override fun onDestroy() {
-        CallSession.removeListener(activeCallListener)
-        uiHandler.removeCallbacks(activeCallTicker)
         stopPlayback()
         dialpadLookupRunnable?.let { uiHandler.removeCallbacks(it) }
         snackbarHideRunnable?.let { uiHandler.removeCallbacks(it) }
         bgExecutor.shutdownNow()
-        mediaExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -376,20 +339,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
         )
 
-        activeCallBar = buildActiveCallBar()
-        root.addView(
-            activeCallBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(18)
-                marginEnd = dp(18)
-                topMargin = dp(8)
-                bottomMargin = dp(4)
-            }
-        )
-
         val content = FrameLayout(this)
         root.addView(
             content,
@@ -438,129 +387,14 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(88)
+                bottomMargin = dp(96)
                 marginStart = dp(24)
                 marginEnd = dp(24)
             }
         )
-        UiKit.applyBottomMarginInset(snackbarView, baseBottomDp = 88)
 
         showTab(TAB_DIALPAD)
         return outer
-    }
-
-    private fun buildActiveCallBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            gravity = Gravity.CENTER_VERTICAL
-            background = UiKit.rippleRect(
-                this@MainActivity,
-                color(R.color.call_green_container),
-                18f,
-                0x330EA977,
-                color(R.color.call_green),
-                1f
-            )
-            setPadding(dp(14), dp(8), dp(10), dp(8))
-            minimumHeight = dp(56)
-            visibility = View.GONE
-            contentDescription = "العودة إلى شاشة المكالمة الجارية"
-            setOnClickListener {
-                UiKit.tapHaptic(it)
-                startActivity(
-                    Intent(this@MainActivity, InCallActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                )
-            }
-        }
-        val icon = ImageView(this).apply {
-            setImageDrawable(
-                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_phone, color(R.color.call_green), 20)
-            )
-        }
-        bar.addView(
-            icon,
-            LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
-        )
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
-        activeCallBarTitle = TextView(this).apply {
-            textSize = 14f
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            setTextColor(color(R.color.on_surface))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        activeCallBarSub = TextView(this).apply {
-            textSize = 12f
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            setTextColor(color(R.color.call_green_dark))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        textCol.addView(activeCallBarTitle)
-        textCol.addView(activeCallBarSub)
-        bar.addView(
-            textCol,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        val endBtn = ImageButton(this).apply {
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setImageDrawable(
-                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_call_end, color(R.color.on_call_action), 20)
-            )
-            background = UiKit.rippleOval(this@MainActivity, color(R.color.call_red), 0x44FFFFFF)
-            contentDescription = "إنهاء المكالمة"
-            setOnClickListener {
-                UiKit.tapHaptic(it)
-                CallSession.rejectOrEnd()
-            }
-        }
-        bar.addView(endBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-        return bar
-    }
-
-    private fun refreshActiveCallBar() {
-        if (!::activeCallBar.isInitialized) return
-        val call = CallSession.currentCall
-        uiHandler.removeCallbacks(activeCallTicker)
-        if (call == null || call.state == android.telecom.Call.STATE_DISCONNECTED) {
-            activeCallBar.visibility = View.GONE
-            return
-        }
-        val details = call.details
-        val number = details?.handle?.schemeSpecificPart
-        val title = CallSession.resolvedContactName(number)
-            ?: details?.callerDisplayName?.takeIf { it.isNotBlank() }
-            ?: number?.takeIf { it.isNotBlank() }
-            ?: "مكالمة جارية"
-        val connectTime = details?.connectTimeMillis ?: 0L
-        val stateText = when (call.state) {
-            android.telecom.Call.STATE_RINGING -> "مكالمة واردة • اضغط للرد"
-            android.telecom.Call.STATE_DIALING,
-            android.telecom.Call.STATE_CONNECTING -> "جارٍ الاتصال… • اضغط للعودة"
-            android.telecom.Call.STATE_HOLDING -> "في الانتظار • اضغط للعودة"
-            else -> if (connectTime > 0L) {
-                val elapsed = CallDuration.elapsedMillis(
-                    connectTime,
-                    System.currentTimeMillis(),
-                    android.os.SystemClock.elapsedRealtime()
-                )
-                "مكالمة جارية • ${CallDuration.format(elapsed)} • اضغط للعودة"
-            } else {
-                "مكالمة جارية • اضغط للعودة"
-            }
-        }
-        activeCallBarTitle.text = title
-        activeCallBarSub.text = stateText
-        activeCallBar.visibility = View.VISIBLE
-        uiHandler.postDelayed(activeCallTicker, 1000L)
     }
 
     private fun showFeedback(message: String) {
@@ -721,14 +555,7 @@ class MainActivity : Activity() {
         if (!::subtitleText.isInitialized) return
         val text = when (activeTab) {
             TAB_RECENTS -> if (allRecentRows.isNotEmpty()) "${allRecentRows.size} مكالمة" else ""
-            TAB_CONTACTS -> {
-                if (allContacts.isEmpty()) ""
-                else {
-                    val query = if (::contactsSearch.isInitialized) contactsSearch.text.toString().trim() else ""
-                    if (query.isEmpty()) "${allContacts.size} جهة اتصال"
-                    else "${contactsAdapter.count} من ${allContacts.size} جهة اتصال"
-                }
-            }
+            TAB_CONTACTS -> if (allContacts.isNotEmpty()) "${allContacts.size} جهة اتصال" else ""
             TAB_DIALPAD -> selectedSim?.let { "الشريحة الافتراضية: ${it.label}" } ?: ""
             else -> ""
         }
@@ -762,13 +589,7 @@ class MainActivity : Activity() {
 
     private fun shrinkTitle(scrollY: Int) {
         val fraction = (scrollY / dp(100).toFloat()).coerceIn(0f, 1f)
-        val scale = 1f - 0.24f * fraction
-        if (titleText.width > 0) {
-            titleText.pivotX = titleText.width.toFloat() // RTL start edge (right)
-            titleText.pivotY = titleText.height / 2f
-        }
-        titleText.scaleX = scale
-        titleText.scaleY = scale
+        titleText.textSize = 30f - 8f * fraction
         headerDivider.alpha = fraction
     }
 
@@ -786,100 +607,64 @@ class MainActivity : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(18), dp(4), dp(18), dp(12))
+            setPadding(dp(18), dp(6), dp(18), dp(18))
         }
         scroll.addView(column)
 
-        // Compact collapsible setup banner so keypad + Call button ALWAYS stay visible on screen
-        setupCard = elevatedCard(strokeColor = color(R.color.accent)).apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
+        // Setup status card (hidden once configured)
+        setupCard = elevatedCard(strokeColor = color(R.color.accent))
         val setupHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_VERTICAL
         }
         setupHeader.addView(
-            iconBadge(R.drawable.ic_shield, R.color.accent, R.color.accent_container, 32),
-            LinearLayout.LayoutParams(dp(32), dp(32))
+            iconBadge(R.drawable.ic_shield, R.color.accent, R.color.accent_container, 36),
+            LinearLayout.LayoutParams(dp(36), dp(36))
         )
-        setupText = TextView(this).apply {
-            textSize = 12.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            setTextColor(color(R.color.on_surface))
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
         setupHeader.addView(
-            setupText,
+            TextView(this).apply {
+                text = "إكمال الإعداد"
+                textSize = 15.5f
+                typeface = UiKit.arabic(this@MainActivity, bold = true)
+                setTextColor(color(R.color.on_surface))
+            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(8)
-                marginEnd = dp(6)
+                marginStart = dp(10)
             }
         )
-        setupPrimaryButton = Button(this).apply {
-            text = "إعداد"
-            textSize = 12.5f
-            isAllCaps = false
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            background = UiKit.rippleRect(this@MainActivity, color(R.color.accent), 18f, 0x44FFFFFF)
-            setTextColor(color(R.color.on_call_action))
-            setPadding(dp(12), 0, dp(12), 0)
-            minimumHeight = dp(40)
-            UiMotion.pressFeedback(this)
-        }
-        setupHeader.addView(
-            setupPrimaryButton,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40))
-        )
-        setupExpandButton = TextView(this).apply {
-            text = "▾"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(color(R.color.accent))
-            minimumWidth = dp(40)
-            minimumHeight = dp(40)
-            contentDescription = "عرض كل خطوات الإعداد"
-            setOnClickListener {
-                setupExpanded = !setupExpanded
-                setupDetailsContainer.visibility = if (setupExpanded) View.VISIBLE else View.GONE
-                text = if (setupExpanded) "▴" else "▾"
-            }
-        }
-        setupHeader.addView(setupExpandButton, LinearLayout.LayoutParams(dp(40), dp(40)))
         setupCard.addView(setupHeader)
-
-        setupDetailsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            visibility = View.GONE
+        setupText = bodyText("").apply {
+            textSize = 13f
+            setTextColor(color(R.color.on_surface_variant))
+            setPadding(0, dp(8), 0, dp(4))
         }
+        setupCard.addView(setupText)
         setupDefaultButton = actionButton("تعيين كتطبيق اتصال افتراضي", primary = true) {
             requestDefaultDialer()
         }
-        setupDetailsContainer.addView(setupDefaultButton)
+        setupCard.addView(setupDefaultButton)
         setupPermissionsButton = actionButton("طلب صلاحيات الاتصال") {
             requestCorePermissions()
         }
-        setupDetailsContainer.addView(setupPermissionsButton)
+        setupCard.addView(setupPermissionsButton)
         setupNotificationsButton = actionButton("تفعيل إشعارات التطبيق") {
             openNotificationSettings()
         }
-        setupDetailsContainer.addView(setupNotificationsButton)
+        setupCard.addView(setupNotificationsButton)
         setupFullScreenButton = actionButton("إذن الإشعار بملء الشاشة") {
             openFullScreenIntentSettings()
         }
-        setupDetailsContainer.addView(setupFullScreenButton)
-        setupCard.addView(setupDetailsContainer)
+        setupCard.addView(setupFullScreenButton)
         column.addView(setupCard)
 
         // Spacer pushes keypad comfortably into thumb zone
         column.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
-        // Number display
+        // Number display card
         numberInput = EditText(this).apply {
             hint = "اكتب رقم الهاتف"
-            textSize = 32f
+            textSize = 34f
             typeface = UiKit.numeric(this@MainActivity, bold = true)
             gravity = Gravity.CENTER
             inputType = InputType.TYPE_CLASS_PHONE
@@ -887,31 +672,23 @@ class MainActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             textDirection = View.TEXT_DIRECTION_LTR
             background = null
-            setPadding(dp(12), dp(2), dp(12), dp(2))
+            setPadding(dp(12), dp(6), dp(12), dp(4))
             contentDescription = "رقم الهاتف"
             setTextColor(color(R.color.on_surface))
             setHintTextColor(color(R.color.on_surface_variant))
             isSingleLine = true
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) {
-                    updateBackspaceVisual()
-                    scheduleDialpadMatch(s?.toString())
-                }
+                override fun afterTextChanged(s: Editable?) = scheduleDialpadMatch(s?.toString())
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             })
         }
         column.addView(
             numberInput,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54))
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64))
         )
 
-        // Action pills row under number (matched T9 contact OR Add Contact)
-        val dialPillsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            gravity = Gravity.CENTER
-        }
+        // Contact match pill (tappable!)
         dialpadMatchPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -922,72 +699,81 @@ class MainActivity : Activity() {
                 20f,
                 color(R.color.accent_ripple)
             )
-            minimumHeight = dp(38)
-            setPadding(dp(14), dp(5), dp(14), dp(5))
+            minimumHeight = dp(40)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
             UiMotion.pressFeedback(this)
             setOnClickListener {
-                matchedContactRow?.let { row -> showContactDetail(row) }
+                matchedContactRow?.let { showContactDetail(it) }
             }
         }
         dialpadMatchText = TextView(this).apply {
-            textSize = 13f
+            textSize = 13.5f
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.accent))
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
         }
         dialpadMatchPill.addView(dialpadMatchText)
-        dialPillsRow.addView(
+        column.addView(
             dialpadMatchPill,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(2)
+                bottomMargin = dp(4)
+            }
         )
 
-        dialpadAddContactPill = LinearLayout(this).apply {
+        // Save new number as contact pill (zero extra permissions)
+        dialpadSaveContactPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
+            minimumHeight = dp(48)
             background = UiKit.rippleRect(
                 this@MainActivity,
                 color(R.color.surface_elevated),
-                20f,
+                24f,
                 color(R.color.accent_ripple),
                 color(R.color.stroke_subtle),
                 1f
             )
-            minimumHeight = dp(38)
-            setPadding(dp(14), dp(5), dp(14), dp(5))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             visibility = View.GONE
-            contentDescription = "إضافة الرقم لجهة اتصال"
+            contentDescription = "إضافة الرقم لجهات الاتصال"
             UiMotion.pressFeedback(this)
             setOnClickListener {
                 UiKit.tapHaptic(it)
-                openAddOrEditContactMenu(numberInput.text.toString())
+                val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
+                MainDialogs.openAddContact(this@MainActivity, sanitized) { msg ->
+                    showFeedback(msg)
+                }
             }
-            addView(
-                ImageView(this@MainActivity).apply {
-                    setImageDrawable(
-                        UiKit.tintedIcon(this@MainActivity, R.drawable.ic_person_add, color(R.color.accent), 17)
-                    )
-                },
-                LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
-            )
-            addView(TextView(this@MainActivity).apply {
-                text = "إضافة لجهة اتصال"
-                textSize = 13f
-                typeface = UiKit.arabic(this@MainActivity, bold = true)
-                setTextColor(color(R.color.accent))
-            })
         }
-        dialPillsRow.addView(
-            dialpadAddContactPill,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialpadSaveContactPill.addView(
+            ImageView(this).apply {
+                setImageDrawable(
+                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_person_add, color(R.color.accent), 18)
+                )
+            },
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
         )
+        dialpadSaveContactPill.addView(TextView(this).apply {
+            text = "إضافة لجهات الاتصال"
+            textSize = 13f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.accent))
+        })
         column.addView(
-            dialPillsRow,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            dialpadSaveContactPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(2)
-                bottomMargin = dp(4)
+                bottomMargin = dp(6)
             }
         )
 
@@ -996,36 +782,31 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
-            minimumHeight = dp(44)
+            minimumHeight = dp(48)
             background = UiKit.rippleRect(
                 this@MainActivity,
                 color(R.color.surface_elevated),
-                22f,
+                24f,
                 color(R.color.accent_ripple),
                 color(R.color.stroke_subtle),
                 1f
             )
-            setPadding(dp(14), dp(6), dp(12), dp(6))
-            contentDescription = "تبديل شريحة الاتصال"
+            setPadding(dp(14), dp(8), dp(12), dp(8))
+            contentDescription = "اختيار شريحة الاتصال"
             UiMotion.pressFeedback(this)
             setOnClickListener {
                 UiKit.tapHaptic(it)
-                onSimSwitchTapped()
-            }
-            setOnLongClickListener {
-                UiKit.tapHaptic(it)
                 pickSim()
-                true
             }
         }
         simButton.addView(
             ImageView(this).apply {
-                setImageDrawable(UiKit.tintedIcon(this@MainActivity, R.drawable.ic_sim, color(R.color.accent), 17))
+                setImageDrawable(UiKit.tintedIcon(this@MainActivity, R.drawable.ic_sim, color(R.color.accent), 18))
             },
-            LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
         )
         simButtonText = TextView(this).apply {
-            textSize = 13f
+            textSize = 13.5f
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.on_surface))
         }
@@ -1037,30 +818,30 @@ class MainActivity : Activity() {
                         this@MainActivity,
                         R.drawable.ic_chevron_down,
                         color(R.color.on_surface_variant),
-                        17
+                        18
                     )
                 )
             },
-            LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginStart = dp(4) }
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(4) }
         )
         column.addView(
             simButton,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(44)
+                dp(48)
             ).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(2)
-                bottomMargin = dp(8)
+                topMargin = dp(4)
+                bottomMargin = dp(12)
             }
         )
 
-        // Tactile 3x4 keypad — FIXED: explicit Gravity.CENTER on digits & letters
+        // Tactile 3x4 keypad
         val keys = listOf(
-            "1" to " ", "2" to "ABC", "3" to "DEF",
+            "1" to "", "2" to "ABC", "3" to "DEF",
             "4" to "GHI", "5" to "JKL", "6" to "MNO",
             "7" to "PQRS", "8" to "TUV", "9" to "WXYZ",
-            "*" to " ", "0" to "+", "#" to " "
+            "*" to "", "0" to "+", "#" to ""
         )
         keys.chunked(3).forEach { rowKeys ->
             val row = LinearLayout(this).apply {
@@ -1076,7 +857,7 @@ class MainActivity : Activity() {
                     background = UiKit.rippleRect(
                         this@MainActivity,
                         color(R.color.surface_elevated),
-                        22f,
+                        24f,
                         color(R.color.accent_ripple),
                         color(R.color.stroke_subtle),
                         1f
@@ -1092,62 +873,41 @@ class MainActivity : Activity() {
                         appendDigit(digit)
                     }
                     setOnLongClickListener {
-                        when (digit) {
-                            "0" -> {
-                                UiKit.tapHaptic(it)
-                                appendDigit("+")
-                                true
-                            }
-                            in listOf("1", "2", "3", "4", "5", "6", "7", "8", "9") -> {
-                                UiKit.tapHaptic(it)
-                                handleSpeedDialLongPress(digit[0])
-                                true
-                            }
-                            else -> false
+                        if (digit == "0") {
+                            UiKit.tapHaptic(it)
+                            appendDigit("+")
+                            true
+                        } else {
+                            false
                         }
                     }
                 }
                 val digitView = TextView(this).apply {
                     text = digit
-                    textSize = 25f
+                    textSize = 26f
                     typeface = UiKit.numeric(this@MainActivity, bold = true)
-                    gravity = Gravity.CENTER
-                    textAlignment = View.TEXT_ALIGNMENT_CENTER
                     setTextColor(color(R.color.on_surface))
                     includeFontPadding = false
                 }
-                key.addView(
-                    digitView,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                )
-                val subView = TextView(this).apply {
-                    text = letters
-                    textSize = 10f
-                    typeface = UiKit.numeric(this@MainActivity, bold = true)
-                    gravity = Gravity.CENTER
-                    textAlignment = View.TEXT_ALIGNMENT_CENTER
-                    letterSpacing = 0.08f
-                    setTextColor(color(R.color.on_surface_variant))
-                    includeFontPadding = false
-                    visibility = if (letters.isBlank()) View.INVISIBLE else View.VISIBLE
+                key.addView(digitView)
+                if (letters.isNotEmpty()) {
+                    val subView = TextView(this).apply {
+                        text = letters
+                        textSize = 10f
+                        typeface = UiKit.numeric(this@MainActivity, bold = true)
+                        letterSpacing = 0.08f
+                        setTextColor(color(R.color.on_surface_variant))
+                        includeFontPadding = false
+                    }
+                    key.addView(subView)
                 }
-                key.addView(
-                    subView,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(2) }
-                )
                 row.addView(
                     key,
-                    LinearLayout.LayoutParams(0, dp(60), 1f).apply {
-                        marginStart = dp(4)
-                        marginEnd = dp(4)
-                        topMargin = dp(4)
-                        bottomMargin = dp(4)
+                    LinearLayout.LayoutParams(0, dp(68), 1f).apply {
+                        marginStart = dp(5)
+                        marginEnd = dp(5)
+                        topMargin = dp(5)
+                        bottomMargin = dp(5)
                     }
                 )
             }
@@ -1160,18 +920,17 @@ class MainActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_VERTICAL
         }
-        backspaceButton = ImageButton(this).apply {
-            minimumWidth = dp(58)
-            minimumHeight = dp(58)
-            alpha = 0.42f
+        val backspace = ImageButton(this).apply {
+            minimumWidth = dp(64)
+            minimumHeight = dp(64)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setImageDrawable(
-                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_backspace, color(R.color.on_surface), 22)
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_backspace, color(R.color.on_surface), 24)
             )
             background = UiKit.rippleRect(
                 this@MainActivity,
                 color(R.color.surface_variant),
-                29f,
+                32f,
                 color(R.color.neutral_ripple)
             )
             contentDescription = "مسح الرقم الأخير"
@@ -1190,60 +949,10 @@ class MainActivity : Activity() {
                 true
             }
         }
-        callRow.addView(backspaceButton, LinearLayout.LayoutParams(dp(58), dp(58)))
-
-        // One-tap SIM switch button (mirroring backspace beside the Call button)
-        simSwitchButton = FrameLayout(this).apply {
-            minimumWidth = dp(58)
-            minimumHeight = dp(58)
-            isClickable = true
-            isFocusable = true
-            background = UiKit.rippleOval(
-                this@MainActivity,
-                color(R.color.accent_container),
-                color(R.color.accent_ripple),
-                color(R.color.accent),
-                1.2f
-            )
-            contentDescription = "تبديل شريحة الاتصال"
-            UiMotion.pressFeedback(this)
-            setOnClickListener {
-                UiKit.tapHaptic(it)
-                onSimSwitchTapped()
-            }
-            setOnLongClickListener {
-                UiKit.tapHaptic(it)
-                pickSim()
-                true
-            }
-        }
-        simSwitchIcon = ImageView(this).apply {
-            setImageDrawable(UiKit.tintedIcon(this@MainActivity, R.drawable.ic_sim, color(R.color.accent), 22))
-        }
-        simSwitchButton.addView(
-            simSwitchIcon,
-            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
-        )
-        simSwitchBadge = TextView(this).apply {
-            text = "1"
-            textSize = 10f
-            typeface = UiKit.numeric(this@MainActivity, bold = true)
-            gravity = Gravity.CENTER
-            setTextColor(color(R.color.on_call_action))
-            background = UiKit.oval(this@MainActivity, color(R.color.accent))
-            includeFontPadding = false
-        }
-        simSwitchButton.addView(
-            simSwitchBadge,
-            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.BOTTOM or Gravity.END).apply {
-                bottomMargin = dp(4)
-                marginEnd = dp(4)
-            }
-        )
-        callRow.addView(simSwitchButton, LinearLayout.LayoutParams(dp(58), dp(58)).apply { marginEnd = dp(10) })
+        callRow.addView(backspace, LinearLayout.LayoutParams(dp(64), dp(64)))
 
         val callButton = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
             isClickable = true
@@ -1253,7 +962,7 @@ class MainActivity : Activity() {
                 this@MainActivity,
                 color(R.color.call_green),
                 color(R.color.call_green_dark),
-                29f,
+                32f,
                 0x44FFFFFF
             )
             contentDescription = "اتصال بالرقم"
@@ -1263,91 +972,42 @@ class MainActivity : Activity() {
                 placeCallFromPad()
             }
         }
-        val callMainLine = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            gravity = Gravity.CENTER
-        }
-        callMainLine.addView(
+        callButton.addView(
             ImageView(this).apply {
                 setImageDrawable(
-                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_phone, color(R.color.on_call_action), 21)
+                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_phone, color(R.color.on_call_action), 22)
                 )
             },
-            LinearLayout.LayoutParams(dp(21), dp(21)).apply { marginEnd = dp(7) }
+            LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) }
         )
-        callMainLine.addView(TextView(this).apply {
+        callButton.addView(TextView(this).apply {
             text = "اتصال"
-            textSize = 17f
+            textSize = 18f
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.on_call_action))
-            includeFontPadding = false
         })
-        callButton.addView(callMainLine)
-        callButtonSimLabel = TextView(this).apply {
-            textSize = 10.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_call_action))
-            alpha = 0.88f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-            visibility = View.GONE
-        }
-        callButton.addView(
-            callButtonSimLabel,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(1) }
-        )
         callRow.addView(
             callButton,
-            LinearLayout.LayoutParams(0, dp(58), 1f)
+            LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(12) }
         )
-        // Add backspace at the end (left edge in RTL)
-        callRow.removeView(backspaceButton)
-        callRow.addView(backspaceButton, LinearLayout.LayoutParams(dp(58), dp(58)).apply { marginStart = dp(10) })
         column.addView(
             callRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            ).apply { topMargin = dp(12) }
         )
 
         messageStatus = TextView(this).apply {
-            textSize = 12f
+            textSize = 12.5f
             typeface = UiKit.arabic(this@MainActivity, bold = false)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_surface_variant))
-            setPadding(dp(8), dp(4), dp(8), 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), dp(8), dp(8), 0)
         }
         column.addView(messageStatus)
 
         return scroll
-    }
-
-    private fun handleSpeedDialLongPress(digit: Char) {
-        val assigned = prefs.getSpeedDial(digit)
-        if (assigned != null) {
-            showFeedback(TelecomHelper.placeCall(this, NumberSanitizer.sanitize(assigned), selectedSim))
-            return
-        }
-        val typed = NumberSanitizer.sanitize(numberInput.text.toString())
-        if (NumberSanitizer.isDialable(typed)) {
-            AlertDialog.Builder(this)
-                .setTitle("الاتصال السريع للرقم $digit")
-                .setMessage("هل تريد تخصيص الرقم $typed للاتصال السريع عند الضغط المطول على $digit؟")
-                .setPositiveButton("تخصيص") { _, _ ->
-                    prefs.setSpeedDial(digit, typed)
-                    showFeedback("تم تخصيص الرقم $digit للاتصال السريع.")
-                }
-                .setNegativeButton("إلغاء", null)
-                .show()
-        } else {
-            showFeedback("اكتب رقمًا واضغط مطولًا على $digit لتعيينه اتصال سريع.")
-        }
     }
 
     private fun appendDigit(digit: String) {
@@ -1355,13 +1015,6 @@ class MainActivity : Activity() {
         numberInput.append(digit)
         numberInput.setSelection(numberInput.text.length)
         UiMotion.pop(numberInput)
-    }
-
-    private fun updateBackspaceVisual() {
-        if (!::backspaceButton.isInitialized) return
-        val hasDigits = numberInput.text.isNotEmpty()
-        backspaceButton.alpha = if (hasDigits) 1f else 0.4f
-        backspaceButton.isEnabled = hasDigits
     }
 
     private fun placeCallFromPad() {
@@ -1378,51 +1031,60 @@ class MainActivity : Activity() {
         dialpadLookupRunnable?.let { uiHandler.removeCallbacks(it) }
         if (!::dialpadMatchPill.isInitialized) return
         val sanitized = NumberSanitizer.sanitize(raw.orEmpty())
-        if (sanitized.length < 2) {
-            matchedContactRow = null
-            dialpadMatchPill.visibility = View.GONE
-            dialpadAddContactPill.visibility = View.GONE
-            return
+        val dialable = NumberSanitizer.isDialable(sanitized) && sanitized.length >= 3
+        if (::dialpadSaveContactPill.isInitialized) {
+            dialpadSaveContactPill.visibility = if (dialable) View.VISIBLE else View.GONE
         }
-        val canReadContacts =
-            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        if (!canReadContacts) {
+        val minLen = 2
+        if (sanitized.length < minLen ||
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+        ) {
             matchedContactRow = null
             dialpadMatchPill.visibility = View.GONE
-            dialpadAddContactPill.visibility = if (sanitized.length >= 3) View.VISIBLE else View.GONE
             return
         }
         val task = Runnable {
             bgExecutor.execute {
-                val cachedList = allContacts.ifEmpty { queryContacts() }
-                val t9Matches = T9Search.matchContacts(sanitized, cachedList, limit = 3)
-                val bestMatch = t9Matches.firstOrNull() ?: run {
-                    val identity = ContactLookup.lookup(this, sanitized)
-                    identity.displayName?.let { ContactRow(it, sanitized, identity.photoUri, prefs.isFavorite(sanitized)) }
+                val snapshot = if (allContacts.isNotEmpty()) allContacts else queryContacts().also { loaded ->
+                    runOnUiThread { if (!isFinishing && !isDestroyed && allContacts.isEmpty()) allContacts = loaded }
                 }
+                val t9Matches = snapshot.filter { T9Search.matches(it.name, it.number, sanitized) }
+                val identity = if (sanitized.length >= 3) ContactLookup.lookup(this, sanitized) else null
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val current = NumberSanitizer.sanitize(numberInput.text.toString())
                     if (current != sanitized) return@runOnUiThread
-                    if (allContacts.isEmpty() && cachedList.isNotEmpty()) {
-                        allContacts = cachedList
+                    val exactName = identity?.displayName
+                    if (::dialpadSaveContactPill.isInitialized) {
+                        dialpadSaveContactPill.visibility =
+                            if (exactName == null && dialable) View.VISIBLE else View.GONE
                     }
-                    if (bestMatch != null) {
-                        matchedContactRow = bestMatch
-                        val extra = if (t9Matches.size > 1) " (+${t9Matches.size - 1})" else ""
-                        dialpadMatchText.text = "${bestMatch.name}$extra  •  عرض"
-                        dialpadMatchPill.visibility = View.VISIBLE
-                        dialpadAddContactPill.visibility = View.GONE
-                    } else {
-                        matchedContactRow = null
-                        dialpadMatchPill.visibility = View.GONE
-                        dialpadAddContactPill.visibility = if (sanitized.length >= 3) View.VISIBLE else View.GONE
+                    when {
+                        exactName != null -> {
+                            matchedContactRow = ContactRow(exactName, sanitized, identity.photoUri)
+                            dialpadMatchText.text = "$exactName  •  عرض"
+                            dialpadMatchPill.visibility = View.VISIBLE
+                        }
+                        t9Matches.isNotEmpty() -> {
+                            val first = t9Matches.first()
+                            matchedContactRow = first
+                            dialpadMatchText.text = if (t9Matches.size > 1) {
+                                "${first.name} (+${t9Matches.size - 1})  •  عرض"
+                            } else {
+                                "${first.name}  •  عرض"
+                            }
+                            dialpadMatchPill.visibility = View.VISIBLE
+                        }
+                        else -> {
+                            matchedContactRow = null
+                            dialpadMatchPill.visibility = View.GONE
+                        }
                     }
                 }
             }
         }
         dialpadLookupRunnable = task
-        uiHandler.postDelayed(task, 100L)
+        uiHandler.postDelayed(task, 120L)
     }
 
     // ------------------------------------------------------------------
@@ -1444,9 +1106,9 @@ class MainActivity : Activity() {
 
         // Call settings section
         val settingsCard = elevatedCard()
-        settingsCard.addView(sectionHeader("إعدادات المكالمات", R.drawable.ic_tune, R.color.accent, R.color.accent_container))
+        settingsCard.addView(sectionHeader("إعدادات المكالمات والخصوصية", R.drawable.ic_tune, R.color.accent, R.color.accent_container))
         proximitySwitch = Switch(this).apply {
-            text = "إبقاء الشاشة مضاءة دائمًا (حساس القرب معطّل)"
+            text = "إبقاء الشاشة مضاءة أثناء المكالمة"
             textSize = 15f
             typeface = UiKit.arabic(this@MainActivity, bold = false)
             setTextColor(color(R.color.on_surface))
@@ -1456,16 +1118,100 @@ class MainActivity : Activity() {
                 if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
                 prefs.disableProximityScreenOff = checked
                 CallSession.applyProximityForCurrentCall(this@MainActivity)
-                showFeedback(if (checked) "الشاشة ستبقى مضاءة أثناء المكالمة (موصى به لـ Realme 3)." else "تم تفعيل حساس القرب.")
+                showFeedback(if (checked) "الشاشة ستبقى مضاءة أثناء المكالمة." else "تم تفعيل حساس القرب.")
             }
         }
         settingsCard.addView(proximitySwitch)
+        quietIncomingSwitch = Switch(this).apply {
+            text = "الوضع الهادئ للمكالمات الواردة"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            minimumHeight = dp(52)
+            isChecked = prefs.quietIncomingMode
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+                prefs.quietIncomingMode = checked
+                if (checked) CallerAnnouncer.stop()
+                showFeedback(if (checked) "تم تفعيل الوضع الهادئ (يوقف نطق المتصل)." else "تم إيقاف الوضع الهادئ.")
+            }
+        }
+        settingsCard.addView(quietIncomingSwitch)
+        announceCallerButton = actionButton("نطق اسم المتصل: ${MainDialogs.announceModeLabel(prefs.announceCallerMode)}") {
+            MainDialogs.showAnnounceCallerDialog(this, prefs) { msg ->
+                announceCallerButton.text = "نطق اسم المتصل: ${MainDialogs.announceModeLabel(prefs.announceCallerMode)}"
+                showFeedback(msg)
+            }
+        }
+        settingsCard.addView(announceCallerButton)
+        swipeDirectionButton = actionButton("اتجاه السحب للرد: ${if (prefs.swipeRightToAnswer) "يمينًا" else "يسارًا"}", subtle = true) {
+            prefs.swipeRightToAnswer = !prefs.swipeRightToAnswer
+            swipeDirectionButton.text = "اتجاه السحب للرد: ${if (prefs.swipeRightToAnswer) "يمينًا" else "يسارًا"}"
+            showFeedback(if (prefs.swipeRightToAnswer) "اسحب يمينًا للرد على المكالمة." else "اسحب يسارًا للرد على المكالمة.")
+        }
+        settingsCard.addView(swipeDirectionButton)
+        blockedNumbersButton = actionButton("إدارة الأرقام المحظورة") {
+            MainDialogs.showBlockedNumbersDialog(
+                activity = this,
+                bgExecutor = bgExecutor,
+                onChanged = { if (activeTab == TAB_RECENTS || allRecentRows.isNotEmpty()) loadRecents() },
+                onMessage = { showFeedback(it) }
+            )
+        }
+        settingsCard.addView(blockedNumbersButton)
+        themeButton = actionButton("لون التطبيق: ${MainDialogs.themeLabel(prefs.accentTheme)}", subtle = true) {
+            MainDialogs.showThemePickerDialog(this, prefs) {
+                recreate()
+            }
+        }
+        settingsCard.addView(themeButton)
+
+        val backupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        backupRow.addView(
+            actionButton("تصدير الإعدادات", subtle = true) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TITLE, "mutasil_settings.txt")
+                    },
+                    REQUEST_EXPORT_SETTINGS
+                )
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    topMargin = dp(8)
+                    marginEnd = dp(4)
+                }
+            }
+        )
+        backupRow.addView(
+            actionButton("استيراد الإعدادات", subtle = true) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "text/*"
+                    },
+                    REQUEST_IMPORT_SETTINGS
+                )
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    topMargin = dp(8)
+                    marginStart = dp(4)
+                }
+            }
+        )
+        settingsCard.addView(backupRow)
         settingsCard.addView(bodyText(
-            "مفعّل افتراضيًا لأن حساس القرب في جهاز Realme 3 معطّل، لمنع انطفاء الشاشة أثناء المكالمة. اسم وصورة المتصل يظهران بعد منح صلاحية جهات الاتصال من تبويب «الأسماء»."
+            "اسم وصورة المتصل يظهران تلقائيًا بعد منح صلاحية جهات الاتصال من تبويب «الأسماء». التصدير يشمل التفضيلات فقط بدون أي أرقام أو سجلات."
         ).apply {
             textSize = 12.5f
             setTextColor(color(R.color.on_surface_variant))
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         })
         column.addView(settingsCard)
 
@@ -1493,303 +1239,44 @@ class MainActivity : Activity() {
             }
         }
         recorderCard.addView(autoRecordSwitch)
-
-        speakerAssistSwitch = Switch(this).apply {
-            text = "تشغيل المكبر تلقائيًا لالتقاط الطرف الآخر"
-            textSize = 14.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(52)
-            isChecked = prefs.speakerAssistOnRecord
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.speakerAssistOnRecord = checked
-                showFeedback(
-                    if (checked) "سيتم تحويل المكالمة للمكبر أثناء التسجيل وإرجاعها بعده."
-                    else "تم إيقاف التحويل التلقائي للمكبر."
-                )
-            }
-        }
-        recorderCard.addView(speakerAssistSwitch)
-
-        boostVolumeSwitch = Switch(this).apply {
-            text = "رفع صوت المكبر تلقائيًا (90%) عند التسجيل"
-            textSize = 14.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(52)
-            isChecked = prefs.boostSpeakerVolumeOnRecord
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.boostSpeakerVolumeOnRecord = checked
-                showFeedback(
-                    if (checked) "سيتم رفع صوت المكبر تلقائيًا أثناء التسجيل وإرجاعه بعده."
-                    else "تم إيقاف الرفع التلقائي لصوت المكبر."
-                )
-            }
-        }
-        recorderCard.addView(boostVolumeSwitch)
-
-        // Honest, actionable Realme 3 / Android 10 / Realme UI 1.0 explanation card
-        val recTipBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            background = UiKit.rounded(
-                this@MainActivity,
-                color(R.color.warning_container),
-                14f,
-                color(R.color.warning_amber),
-                0.8f
-            )
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        recTipBox.addView(TextView(this).apply {
-            text = "توافق التسجيل على Realme 3 (Realme UI 1.0)"
-            textSize = 13f
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            setTextColor(color(R.color.warning_amber))
-        })
-        recTipBox.addView(TextView(this).apply {
-            text = "تطبيق الهاتف الأصلي يملك صلاحية نظام خاصة لخط المكالمة لا تُمنح لتطبيقات الطرف الثالث على Android 10 بدون روت. لذلك يوفّر «نداء» محركًا متعددًا (AMR-WB / AMR-NB / AAC / PCM WAV + تعزيز صوت AGC + رفع صوت المكبر) ومؤشر صوت مباشر أثناء المكالمة. اضغط «فحص توافق مصادر التسجيل» أثناء مكالمة فعلية لمعرفة أفضل مصدر يعمل على إصدار جهازك."
-            textSize = 12f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            setPadding(0, dp(3), 0, 0)
-        })
-        recorderCard.addView(
-            recTipBox,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(4)
-            }
-        )
-
-        // Cube ACR Helper-style App Connector card
-        val cubeCard = elevatedCard()
-        cubeCard.addView(
-            sectionHeader(
-                "مساعد تسجيل نداء (Cube ACR Helper)",
-                R.drawable.ic_shield,
-                R.color.accent,
-                R.color.accent_container
-            )
-        )
-        cubeCard.addView(bodyText(
-            "وضع بديل مستوحى من Cube ACR App Connector: يراقب حالة المكالمات وتطبيقات الاتصال الاختيارية (واتساب، تيليجرام، فايبر، ماسنجر) بدون قراءة نصوص الشاشة، ويحوّل تلقائيًا لمحرك PCM + AGC إذا كتم النظام قناة VOICE_CALL."
+        recorderCard.addView(bodyText(
+            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. إذا كان الصوت صامتًا سيظهر تنبيه صريح؛ اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
         ).apply {
-            textSize = 12f
+            textSize = 12.5f
             setTextColor(color(R.color.on_surface_variant))
+            setPadding(0, dp(2), 0, dp(6))
         })
-        cubeHelperSwitch = Switch(this).apply {
-            text = "تفعيل وضع App Connector (بديل Cube ACR Helper)"
-            textSize = 14.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(52)
-            isChecked = prefs.cubeHelperModeEnabled
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.cubeHelperModeEnabled = checked
-                refreshRecorderHelperButton()
-                showFeedback(
-                    if (checked) "تم تفعيل وضع App Connector. تأكد من تفعيله في إمكانية الوصول."
-                    else "تم إيقاف وضع App Connector."
-                )
-            }
-        }
-        cubeCard.addView(cubeHelperSwitch)
-
-        cubeAutoSwitch = Switch(this).apply {
-            text = "تحويل تلقائي إلى PCM + AGC عند صمت خط المكالمة"
-            textSize = 14f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(52)
-            isChecked = prefs.cubeAutoSwitchOnSilence
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.cubeAutoSwitchOnSilence = checked
-            }
-        }
-        cubeCard.addView(cubeAutoSwitch)
-
         recorderHelperButton = actionButton("") {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } catch (_: Exception) {
-                showFeedback("افتح إعدادات إمكانية الوصول وفعّل مساعد تسجيل نداء.")
+                showFeedback("افتح إعدادات إمكانية الوصول وفعّل مساعد التسجيل.")
             }
         }
-        cubeCard.addView(recorderHelperButton)
+        recorderCard.addView(recorderHelperButton)
         refreshRecorderHelperButton()
 
-        cubeCard.addView(actionButton("إعدادات البطارية (منع إيقاف المساعد في Realme UI)", subtle = true) {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                )
-            } catch (_: Exception) {
-                showFeedback("افتح معلومات التطبيق > استهلاك البطارية > السماح بالعمل في الخلفية.")
-            }
-        })
-        cubeCard.addView(actionButton("خطوات التفعيل الكاملة (3 خطوات)", subtle = true) {
-            AlertDialog.Builder(this)
-                .setTitle("تفعيل مساعد التسجيل على Realme UI 1.0")
-                .setMessage(
-                    "1) فعّل خيار «App Connector» أعلاه ثم افتح إعدادات إمكانية الوصول وفعّل «مساعد تسجيل نداء».\n\n" +
-                    "2) من «إعدادات البطارية» اسمح للتطبيق بالعمل في الخلفية بدون قيود (Allow background activity).\n\n" +
-                    "3) افتح التطبيقات المفتوحة (Recent Apps) واضغط على أيقونة «نداء» ثم اختر «قفل / Lock» حتى لا يقتله مدير الهاتف.\n\n" +
-                    "ملاحظة: التطبيق لا يقرأ الشاشة أو الرسائل أو كلمات السر."
-                )
-                .setPositiveButton("حسنًا", null)
-                .show()
-        })
-
-        recordingSourceButton = actionButton("") {
-            pickRecordingSourceMode()
-        }
-        recorderCard.addView(recordingSourceButton)
-        refreshRecordingSourceButton()
-
-        probeSourcesButton = actionButton("فحص توافق مصادر التسجيل على جهازك", primary = true) {
-            runRecordingCompatibilityProbe()
-        }
-        recorderCard.addView(probeSourcesButton)
-
         recordingFolderButton = actionButton("مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}") {
-            @Suppress("DEPRECATION")
-            startActivityForResult(
-                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                    addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                },
-                REQUEST_RECORDINGS_FOLDER
-            )
+            MainDialogs.confirmExternalFolderSelection(this) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    },
+                    REQUEST_RECORDINGS_FOLDER
+                )
+            }
         }
         recorderCard.addView(recordingFolderButton)
-        recorderCard.addView(actionButton("الرجوع لمجلد التطبيق الافتراضي", subtle = true) {
+        recorderCard.addView(actionButton("الرجوع لمجلد التطبيق الداخلي المحمي", subtle = true) {
             prefs.recordingsTreeUri = null
             recordingFolderButton.text = "مكان الحفظ: ${CallRecorder.selectedFolderLabel(this)}"
             recordingMetaCache.evictAll()
             refreshRecordings()
-            showFeedback("تم اختيار مجلد التطبيق الافتراضي.")
+            showFeedback("تم اختيار مجلد التطبيق الداخلي المحمي.")
         })
         column.addView(recorderCard)
-        column.addView(cubeCard)
-
-        // Egyptian Arabic Caller Name Announcer card
-        val ttsCard = elevatedCard()
-        ttsCard.addView(
-            sectionHeader(
-                "نطق اسم المتصل (عربي مصري)",
-                R.drawable.ic_volume_up,
-                R.color.call_green,
-                R.color.call_green_container
-            )
-        )
-        announceStatusText = bodyText("جارٍ فحص صوت العربي في محرك النطق…").apply {
-            textSize = 12.5f
-            setTextColor(color(R.color.on_surface_variant))
-        }
-        ttsCard.addView(announceStatusText)
-
-        announceCallerSwitch = Switch(this).apply {
-            text = "نطق اسم المتصل بالعربي المصري"
-            textSize = 15f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(52)
-            isChecked = prefs.announceCallerEnabled
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.announceCallerEnabled = checked
-                showFeedback(
-                    if (checked) "سيتم نطق «مكالمة جاية من…» عند الرنين."
-                    else "تم إيقاف نطق اسم المتصل."
-                )
-            }
-        }
-        ttsCard.addView(announceCallerSwitch)
-
-        announceUnknownSwitch = Switch(this).apply {
-            text = "قراءة أرقام المتصل غير المسجل"
-            textSize = 14f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(48)
-            isChecked = prefs.announceCallerUnknown
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.announceCallerUnknown = checked
-            }
-        }
-        ttsCard.addView(announceUnknownSwitch)
-
-        announceSilentSwitch = Switch(this).apply {
-            text = "احترام الوضع الصامت والاهتزاز"
-            textSize = 14f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(48)
-            isChecked = prefs.announceRespectSilent
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.announceRespectSilent = checked
-            }
-        }
-        ttsCard.addView(announceSilentSwitch)
-
-        announceLockSwitch = Switch(this).apply {
-            text = "إخفاء الاسم على شاشة القفل (خصوصية)"
-            textSize = 14f
-            typeface = UiKit.arabic(this@MainActivity, bold = false)
-            setTextColor(color(R.color.on_surface))
-            minimumHeight = dp(48)
-            isChecked = prefs.announceHideOnLockScreen
-            setOnCheckedChangeListener { _, checked ->
-                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-                prefs.announceHideOnLockScreen = checked
-            }
-        }
-        ttsCard.addView(announceLockSwitch)
-
-        announceRepeatButton = actionButton("تكرار النطق: ${repeatLabel(prefs.announceRepeatCount)}", subtle = true) {
-            val options = arrayOf("مرة واحدة", "مرتين", "3 مرات")
-            AlertDialog.Builder(this)
-                .setTitle("عدد مرات نطق اسم المتصل")
-                .setSingleChoiceItems(options, prefs.announceRepeatCount - 1) { dialog, which ->
-                    prefs.announceRepeatCount = which + 1
-                    announceRepeatButton.text = "تكرار النطق: ${repeatLabel(prefs.announceRepeatCount)}"
-                    dialog.dismiss()
-                }
-                .setNegativeButton("إلغاء", null)
-                .show()
-        }
-        ttsCard.addView(announceRepeatButton)
-
-        ttsCard.addView(actionButton("جرّب النطق بالعربي المصري", primary = true) {
-            CallerAnnouncer.testEgyptianVoice(this) { status ->
-                updateAnnouncerStatusUi(status)
-                if (status == CallerAnnouncer.Status.MISSING_ARABIC_DATA) {
-                    showFeedback("حمّل حزمة الصوت العربي من الزر بالأسفل أولًا.")
-                } else if (status == CallerAnnouncer.Status.ERROR) {
-                    showFeedback("محرك النطق غير متاح على الجهاز.")
-                } else {
-                    showFeedback("يتم تشغيل مثال باللهجة المصرية…")
-                }
-            }
-        })
-        announceDownloadButton = actionButton("تحميل صوت العربي في إعدادات النطق", subtle = true) {
-            openTtsSettings(installData = true)
-        }.apply { visibility = View.GONE }
-        ttsCard.addView(announceDownloadButton)
-        column.addView(ttsCard)
-        refreshAnnouncerStatus()
 
         // Saved recordings section
         val recordingsCard = elevatedCard()
@@ -1815,6 +1302,25 @@ class MainActivity : Activity() {
             }
         )
         recordingsCard.addView(recHeaderRow)
+        lockRecordingsSwitch = Switch(this).apply {
+            text = "قفل قائمة التسجيلات بالبصمة / قفل الشاشة"
+            textSize = 14f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            minimumHeight = dp(48)
+            isChecked = prefs.lockRecordings
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+                prefs.lockRecordings = checked
+                if (checked) {
+                    recordingsUnlockedThisSession = false
+                    stopPlayback()
+                }
+                refreshRecordings()
+                showFeedback(if (checked) "قائمة التسجيلات مقفولة الآن." else "تم إلغاء قفل قائمة التسجيلات.")
+            }
+        }
+        recordingsCard.addView(lockRecordingsSwitch)
         recordingsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -1829,6 +1335,7 @@ class MainActivity : Activity() {
             val showing = diagnosticsText.visibility == View.VISIBLE
             diagnosticsText.visibility = if (showing) View.GONE else View.VISIBLE
             copyDiagnosticsButton.visibility = if (showing) View.GONE else View.VISIBLE
+            shareDiagnosticsButton.visibility = if (showing) View.GONE else View.VISIBLE
             if (!showing) {
                 diagnosticsText.text = diagnostics()
                 UiMotion.enterPanel(diagnosticsText, true)
@@ -1852,10 +1359,21 @@ class MainActivity : Activity() {
         )
         copyDiagnosticsButton = actionButton("نسخ تقرير التشخيص", subtle = true) {
             val clipboard = getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText("تشخيص نداء", diagnosticsText.text))
+            clipboard?.setPrimaryClip(ClipData.newPlainText("تشخيص متصل", diagnosticsText.text))
             showFeedback("تم نسخ تقرير التشخيص.")
         }.apply { visibility = View.GONE }
         diagCard.addView(copyDiagnosticsButton)
+        shareDiagnosticsButton = actionButton("مشاركة تقرير التشخيص", subtle = true) {
+            val text = diagnostics()
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "تقرير تشخيص متصل")
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            runCatching { startActivity(Intent.createChooser(intent, "مشاركة التشخيص")) }
+                .onFailure { showFeedback("تعذّرت مشاركة تقرير التشخيص.") }
+        }.apply { visibility = View.GONE }
+        diagCard.addView(shareDiagnosticsButton)
         column.addView(diagCard)
 
         // About card
@@ -1863,7 +1381,7 @@ class MainActivity : Activity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "0.9.0"
         val aboutCard = elevatedCard()
-        aboutCard.addView(sectionHeader("عن «نداء» • v$versionName", R.drawable.ic_info, R.color.accent, R.color.accent_container))
+        aboutCard.addView(sectionHeader("عن «متصل» • v$versionName", R.drawable.ic_info, R.color.accent, R.color.accent_container))
         aboutCard.addView(bodyText(
             "تطبيق اتصال خفيف مصمم خصيصًا لـ Realme 3 (Android 10). لا يستخدم الإنترنت ولا يرفع أي بيانات؛ جهات الاتصال وسجل المكالمات للقراءة فقط من الجهاز."
         ).apply {
@@ -1875,141 +1393,64 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    private fun refreshRecordingSourceButton() {
-        val mode = CallRecorder.SourceMode.fromKey(prefs.recordingSourceMode)
-        recordingSourceButton.text = "مصدر التسجيل: ${mode.label}"
-    }
-
-    private fun pickRecordingSourceMode() {
-        val modes = CallRecorder.SourceMode.values()
-        val labels = modes.map { "${it.label}\n${it.detail}" }.toTypedArray()
-        val checked = modes.indexOfFirst { it.key == prefs.recordingSourceMode }.coerceAtLeast(0)
-        AlertDialog.Builder(this)
-            .setTitle("اختر مصدر تسجيل المكالمات")
-            .setSingleChoiceItems(labels, checked) { dialog, which ->
-                prefs.recordingSourceMode = modes[which].key
-                refreshRecordingSourceButton()
-                showFeedback("تم اختيار: ${modes[which].label}")
-                dialog.dismiss()
-            }
-            .setNegativeButton("إلغاء", null)
-            .show()
-    }
-
-    private fun runRecordingCompatibilityProbe() {
-        if (!CallRecorder.hasPermission(this)) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORD_AUDIO)
-            return
-        }
-        probeSourcesButton.isEnabled = false
-        probeSourcesButton.text = "جارٍ فحص مصادر الصوت…"
-        mediaExecutor.execute {
-            val report = CallRecorder.runCompatibilityProbe(this)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                probeSourcesButton.isEnabled = true
-                probeSourcesButton.text = "فحص توافق مصادر التسجيل على جهازك"
-                AlertDialog.Builder(this)
-                    .setTitle("تقرير توافق التسجيل")
-                    .setMessage(report)
-                    .setPositiveButton("نسخ النتيجة") { _, _ ->
-                        val clipboard = getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("فحص تسجيل نداء", report))
-                        showFeedback("تم نسخ نتيجة الفحص.")
-                    }
-                    .setNegativeButton("إغلاق", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun repeatLabel(count: Int): String = when (count) {
-        1 -> "مرة واحدة"
-        3 -> "3 مرات"
-        else -> "مرتين"
-    }
-
-    private fun refreshAnnouncerStatus() {
-        if (!::announceStatusText.isInitialized) return
-        CallerAnnouncer.checkAvailability(this) { status ->
-            if (!isFinishing && !isDestroyed) updateAnnouncerStatusUi(status)
-        }
-    }
-
-    private fun updateAnnouncerStatusUi(status: CallerAnnouncer.Status) {
-        if (!::announceStatusText.isInitialized) return
-        announceStatusText.text = CallerAnnouncer.statusLabel(status)
-        announceStatusText.setTextColor(
-            color(
-                when (status) {
-                    CallerAnnouncer.Status.READY_EG, CallerAnnouncer.Status.READY_AR -> R.color.call_green
-                    CallerAnnouncer.Status.MISSING_ARABIC_DATA -> R.color.warning_amber
-                    CallerAnnouncer.Status.ERROR -> R.color.call_red
-                }
-            )
-        )
-        announceDownloadButton.visibility =
-            if (status == CallerAnnouncer.Status.MISSING_ARABIC_DATA) View.VISIBLE else View.GONE
-    }
-
-    private fun openTtsSettings(installData: Boolean) {
-        val candidates = if (installData) {
-            listOf(
-                Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
-                Intent("com.android.settings.TTS_SETTINGS")
-            )
-        } else {
-            listOf(Intent("com.android.settings.TTS_SETTINGS"))
-        }
-        for (intent in candidates) {
-            try {
-                startActivity(intent)
-                return
-            } catch (_: Exception) {
-            }
-        }
-        showFeedback("افتح الإعدادات > اللغة والإدخال > تحويل النص إلى كلام لتثبيت صوت العربي.")
-    }
-
     private fun refreshRecorderHelperButton() {
         val enabled = RecorderAccessibilityService.isEnabled(this)
-        val connected = RecorderAccessibilityService.isConnected
-        val voipNote = RecorderAccessibilityService.activeVoipApp?.let { " • $it" }.orEmpty()
-        when {
-            connected -> {
-                recorderHelperButton.text = "مساعد App Connector: مفعّل ومتصل ✓$voipNote"
-                recorderHelperButton.setTextColor(color(R.color.call_green))
-            }
-            enabled -> {
-                recorderHelperButton.text = "مساعد App Connector: مفعّل لكن أوقفه النظام — راجع البطارية"
-                recorderHelperButton.setTextColor(color(R.color.warning_amber))
-            }
-            else -> {
-                recorderHelperButton.text = "تفعيل مساعد App Connector (إمكانية الوصول)"
-                recorderHelperButton.setTextColor(color(R.color.on_surface))
-            }
+        recorderHelperButton.text = if (enabled) {
+            "مساعد التسجيل (اختياري): مفعّل"
+        } else {
+            "مساعد التسجيل (اختياري): غير مفعّل"
         }
+        recorderHelperButton.setTextColor(
+            color(if (enabled) R.color.call_green else R.color.on_surface)
+        )
     }
 
-    /** Loads recordings on dedicated mediaExecutor so SAF IPC never stalls UI lookups. */
+    /** Loads recordings off the main thread so SAF DocumentFile IPC never freezes UI. */
     private fun refreshRecordings() {
         if (!::recordingsContainer.isInitialized) return
+        if (prefs.lockRecordings && !recordingsUnlockedThisSession) {
+            recordingsContainer.removeAllViews()
+            recordingsHeader.text = "التسجيلات المحفوظة (مقفولة)"
+            recordingsContainer.addView(bodyText("التسجيلات محمية بقفل الشاشة أو البصمة.").apply {
+                textSize = 13.5f
+                setTextColor(color(R.color.on_surface_variant))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            recordingsContainer.addView(actionButton("فتح قفل التسجيلات", primary = true) {
+                awaitingCredentialUnlock = true
+                MainDialogs.authenticateForRecordings(
+                    activity = this,
+                    credentialRequestCode = REQUEST_UNLOCK_RECORDINGS,
+                    onUnlocked = {
+                        awaitingCredentialUnlock = false
+                        recordingsUnlockedThisSession = true
+                        refreshRecordings()
+                    },
+                    onMessage = {
+                        awaitingCredentialUnlock = false
+                        showFeedback(it)
+                    }
+                )
+            })
+            return
+        }
         val gen = ++recordingsLoadGen
-        mediaExecutor.execute {
+        bgExecutor.execute {
             val items = runCatching { CallRecorder.listRecordings(this) }.getOrDefault(emptyList())
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != recordingsLoadGen) return@runOnUiThread
-                renderRecordings(items, gen)
+                renderRecordings(items)
             }
         }
     }
 
-    private fun renderRecordings(items: List<CallRecorder.RecordingFile>, gen: Int) {
+    private fun renderRecordings(items: List<CallRecorder.RecordingFile>) {
         recordingsContainer.removeAllViews()
         recordingPlayButtons.clear()
-        recordingSeekBars.clear()
+        recordingProgressBars.clear()
         activePlayButton = null
-        activePlaySeekBar = null
+        activePlayProgress = null
 
         recordingsHeader.text = when {
             items.isEmpty() -> "التسجيلات المحفوظة"
@@ -2017,22 +1458,12 @@ class MainActivity : Activity() {
             else -> "التسجيلات المحفوظة (أحدث 30 من ${items.size})"
         }
         if (items.isEmpty()) {
-            val emptyRow = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(0, dp(18), 0, dp(10))
-            }
-            emptyRow.addView(
-                iconBadge(R.drawable.ic_mic, R.color.on_surface_variant, R.color.surface_variant, 48),
-                LinearLayout.LayoutParams(dp(48), dp(48))
-            )
-            emptyRow.addView(bodyText("لا توجد تسجيلات محفوظة بعد.").apply {
+            recordingsContainer.addView(bodyText("لا توجد تسجيلات محفوظة بعد.").apply {
                 textSize = 13.5f
                 setTextColor(color(R.color.on_surface_variant))
-                setPadding(0, dp(8), 0, 0)
+                setPadding(0, dp(10), 0, dp(4))
                 gravity = Gravity.CENTER
             })
-            recordingsContainer.addView(emptyRow)
             return
         }
 
@@ -2071,34 +1502,30 @@ class MainActivity : Activity() {
                 typeface = UiKit.arabic(this@MainActivity, bold = false)
                 setTextColor(color(R.color.on_surface_variant))
             }
-            val seekBar = android.widget.SeekBar(this).apply {
+            val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
                 progress = 0
                 visibility = if (playingPath == rec.key) View.VISIBLE else View.GONE
-                contentDescription = "تقديم أو ترجيع التسجيل"
-                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {
-                        isSeeking = true
-                    }
-                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) = Unit
-                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
-                        val mp = mediaPlayer
-                        if (mp != null && playingPath == rec.key && sb != null) {
-                            runCatching {
-                                val target = (mp.duration.toLong() * sb.progress) / 1000L
-                                mp.seekTo(target.toInt())
-                            }
-                        }
-                        isSeeking = false
-                    }
-                })
             }
             row.addView(titleView)
             row.addView(metaView)
+            if (rec.isLegacyExternal) {
+                row.addView(TextView(this).apply {
+                    text = "⚠ تخزين خارجي قديم — غير مشفّر"
+                    textSize = 11.5f
+                    typeface = UiKit.arabic(this@MainActivity, bold = true)
+                    setTextColor(color(R.color.warning_amber))
+                    background = UiKit.rounded(this@MainActivity, color(R.color.warning_container), 8f)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) })
+            }
             row.addView(
-                seekBar,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(4)
+                progressBar,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply {
+                    topMargin = dp(6)
                 }
             )
 
@@ -2107,13 +1534,13 @@ class MainActivity : Activity() {
             if (cached != null) {
                 applyRecordingMeta(titleView, metaView, number, whenText, sizeText, cached)
             } else {
-                mediaExecutor.execute {
+                bgExecutor.execute {
                     val contactName = number?.let { ContactLookup.lookup(this, it).displayName }
                     val durationMs = CallRecorder.readDurationMillis(this, rec)
                     val pair = contactName to durationMs
                     recordingMetaCache.put(cacheKey, pair)
                     runOnUiThread {
-                        if (isFinishing || isDestroyed || gen != recordingsLoadGen) return@runOnUiThread
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         applyRecordingMeta(titleView, metaView, number, whenText, sizeText, pair)
                     }
                 }
@@ -2144,10 +1571,10 @@ class MainActivity : Activity() {
                 }
             }
             recordingPlayButtons[rec.key] = playBtn
-            recordingSeekBars[rec.key] = seekBar
+            recordingProgressBars[rec.key] = progressBar
             if (isPlaying) {
                 activePlayButton = playBtn
-                activePlaySeekBar = seekBar
+                activePlayProgress = progressBar
                 uiHandler.removeCallbacks(playbackTicker)
                 uiHandler.post(playbackTicker)
             }
@@ -2239,7 +1666,7 @@ class MainActivity : Activity() {
                 this, "$packageName.fileprovider", rec.file!!
             )
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = CallRecorder.mimeTypeFor(rec.name)
+                type = "audio/mp4"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -2257,17 +1684,6 @@ class MainActivity : Activity() {
         }
         stopPlayback()
         try {
-            val btn = recordingPlayButtons[path]
-            val bar = recordingSeekBars[path]
-            playingPath = path
-            activePlayButton = btn
-            activePlaySeekBar = bar
-            btn?.text = "جارٍ التحميل…"
-            btn?.background = UiKit.rippleRect(this, color(R.color.accent), 20f, 0x44FFFFFF)
-            btn?.setTextColor(color(R.color.on_call_action))
-            bar?.progress = 0
-            bar?.visibility = View.VISIBLE
-
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -2277,20 +1693,23 @@ class MainActivity : Activity() {
                 )
                 if (recording.uri != null) setDataSource(this@MainActivity, recording.uri)
                 else setDataSource(recording.file!!.absolutePath)
-                setOnPreparedListener { mp ->
-                    if (playingPath != path || isFinishing || isDestroyed) return@setOnPreparedListener
-                    mp.start()
-                    activePlayButton?.text = "إيقاف"
-                    uiHandler.removeCallbacks(playbackTicker)
-                    uiHandler.post(playbackTicker)
-                }
+                prepare()
                 setOnCompletionListener { stopPlayback() }
-                setOnErrorListener { _, _, _ ->
-                    stopPlayback()
-                    showFeedback("تعذّر تشغيل التسجيل.")
-                    true
-                }
-                prepareAsync()
+                start()
+            }
+            playingPath = path
+            val btn = recordingPlayButtons[path]
+            val bar = recordingProgressBars[path]
+            if (btn != null) {
+                activePlayButton = btn
+                activePlayProgress = bar
+                btn.text = "إيقاف"
+                btn.background = UiKit.rippleRect(this, color(R.color.accent), 20f, 0x44FFFFFF)
+                btn.setTextColor(color(R.color.on_call_action))
+                bar?.progress = 0
+                bar?.visibility = View.VISIBLE
+                uiHandler.removeCallbacks(playbackTicker)
+                uiHandler.post(playbackTicker)
             }
         } catch (_: Exception) {
             stopPlayback()
@@ -2300,7 +1719,6 @@ class MainActivity : Activity() {
 
     private fun stopPlayback() {
         uiHandler.removeCallbacks(playbackTicker)
-        isSeeking = false
         activePlayButton?.let { btn ->
             btn.text = "تشغيل"
             btn.background = UiKit.rippleRect(
@@ -2308,12 +1726,12 @@ class MainActivity : Activity() {
             )
             btn.setTextColor(color(R.color.accent))
         }
-        activePlaySeekBar?.let { bar ->
+        activePlayProgress?.let { bar ->
             bar.progress = 0
             bar.visibility = View.GONE
         }
         activePlayButton = null
-        activePlaySeekBar = null
+        activePlayProgress = null
         try { mediaPlayer?.stop() } catch (_: Exception) {}
         try { mediaPlayer?.release() } catch (_: Exception) {}
         mediaPlayer = null
@@ -2367,136 +1785,28 @@ class MainActivity : Activity() {
                 pickSim()
             }
         }
-        simButton.visibility = if (sims.size <= 1) View.GONE else View.VISIBLE
+        simButton.visibility = if (sims.isEmpty()) View.GONE else View.VISIBLE
         simButtonText.text = when {
             sims.isEmpty() -> ""
-            selectedSim != null -> "${selectedSim!!.label}  ⇄"
+            selectedSim != null -> selectedSim!!.label
             choice.savedChoiceGone -> "اختر شريحة"
             else -> "اختيار النظام"
         }
         simButton.isEnabled = sims.isNotEmpty()
-        updateSimSwitchUi()
         updateHeaderSubtitle()
-    }
-
-    private fun updateSimSwitchUi() {
-        if (!::simSwitchButton.isInitialized) return
-        val activeIndex = sims.indexOfFirst { it.key == selectedSim?.key }
-        val active = activeIndex >= 0
-        when {
-            sims.isEmpty() -> {
-                simSwitchBadge.text = "!"
-                simSwitchBadge.background = UiKit.oval(this, color(R.color.on_surface_variant))
-                simSwitchIcon.setImageDrawable(
-                    UiKit.tintedIcon(this, R.drawable.ic_sim, color(R.color.on_surface_variant), 22)
-                )
-                simSwitchButton.background = UiKit.rippleOval(
-                    this,
-                    color(R.color.surface_variant),
-                    color(R.color.neutral_ripple),
-                    color(R.color.stroke_subtle),
-                    1f
-                )
-                simSwitchButton.contentDescription = "لا توجد شرائح متاحة — اضغط لمنح الصلاحية"
-                if (::callButtonSimLabel.isInitialized) callButtonSimLabel.visibility = View.GONE
-            }
-            active -> {
-                val slotNum = (activeIndex + 1).toString()
-                val accentRes = if (activeIndex == 0) R.color.accent else R.color.call_green
-                val containerRes = if (activeIndex == 0) R.color.accent_container else R.color.call_green_container
-                simSwitchBadge.text = slotNum
-                simSwitchBadge.background = UiKit.oval(this, color(accentRes))
-                simSwitchIcon.setImageDrawable(
-                    UiKit.tintedIcon(this, R.drawable.ic_sim, color(accentRes), 22)
-                )
-                simSwitchButton.background = UiKit.rippleOval(
-                    this,
-                    color(containerRes),
-                    color(R.color.accent_ripple),
-                    color(accentRes),
-                    1.2f
-                )
-                simSwitchButton.contentDescription =
-                    "الشريحة الحالية: ${selectedSim!!.label}. اضغط للتبديل، واضغط مطولًا للاختيار."
-                if (::callButtonSimLabel.isInitialized) {
-                    callButtonSimLabel.text = selectedSim!!.label
-                    callButtonSimLabel.visibility = View.VISIBLE
-                }
-            }
-            else -> {
-                simSwitchBadge.text = "⇄"
-                simSwitchBadge.background = UiKit.oval(this, color(R.color.warning_amber))
-                simSwitchIcon.setImageDrawable(
-                    UiKit.tintedIcon(this, R.drawable.ic_sim, color(R.color.warning_amber), 22)
-                )
-                simSwitchButton.background = UiKit.rippleOval(
-                    this,
-                    color(R.color.warning_container),
-                    color(R.color.accent_ripple),
-                    color(R.color.warning_amber),
-                    1.2f
-                )
-                simSwitchButton.contentDescription = "اختيار النظام — اضغط لتحديد شريحة"
-                if (::callButtonSimLabel.isInitialized) {
-                    callButtonSimLabel.text = "اختيار النظام"
-                    callButtonSimLabel.visibility = View.VISIBLE
-                }
-            }
-        }
-    }
-
-    /** Instant one-tap cycle between available SIM cards (falls back to dialog if 3+). */
-    private fun onSimSwitchTapped() {
-        if (sims.isEmpty()) {
-            if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PERMISSIONS)
-            } else {
-                refreshSims()
-                showFeedback("لم يتم العثور على شرائح اتصال متاحة.")
-            }
-            return
-        }
-        if (sims.size == 1) {
-            selectedSim = sims[0]
-            prefs.selectedSimKey = sims[0].key
-            refreshSims()
-            showFeedback("يوجد شريحة واحدة فقط: ${sims[0].label}")
-            return
-        }
-        if (sims.size > 2) {
-            pickSim()
-            return
-        }
-        val currentIdx = sims.indexOfFirst { it.key == selectedSim?.key }
-        val nextIdx = if (currentIdx < 0) 0 else (currentIdx + 1) % sims.size
-        val next = sims[nextIdx]
-        selectedSim = next
-        prefs.selectedSimKey = next.key
-        refreshSims()
-        UiMotion.pop(simSwitchButton)
-        showFeedback("تم التبديل إلى شريحة ${nextIdx + 1}: ${next.label}")
     }
 
     private fun pickSim() {
         if (sims.isEmpty()) return
-        val labels = (sims.map { it.label } + "اختيار النظام (سؤال كل مرة)").toTypedArray()
-        val checked = sims.indexOfFirst { it.key == selectedSim?.key }.let {
-            if (it >= 0) it else sims.size
-        }
+        val labels = sims.map { it.label }.toTypedArray()
+        val checked = sims.indexOfFirst { it.key == selectedSim?.key }
         AlertDialog.Builder(this)
             .setTitle("الاتصال عبر")
             .setSingleChoiceItems(labels, checked) { dialog, which ->
-                if (which < sims.size) {
-                    selectedSim = sims[which]
-                    prefs.selectedSimKey = sims[which].key
-                    refreshSims()
-                    showFeedback("الشريحة الافتراضية: ${sims[which].label}")
-                } else {
-                    selectedSim = null
-                    prefs.selectedSimKey = null
-                    refreshSims()
-                    showFeedback("تم الضبط على اختيار النظام.")
-                }
+                selectedSim = sims[which]
+                prefs.selectedSimKey = sims[which].key
+                refreshSims()
+                showFeedback("الشريحة الافتراضية: ${sims[which].label}")
                 dialog.dismiss()
             }
             .setNegativeButton("إلغاء", null)
@@ -2558,6 +1868,72 @@ class MainActivity : Activity() {
         )
         updateRecentsFilterButtons()
 
+        // Call-log search bar (Arabic/Latin name or number)
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiKit.rounded(
+                this@MainActivity,
+                color(R.color.surface_elevated),
+                24f,
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(14), dp(2), dp(6), dp(2))
+        }
+        searchBox.addView(
+            ImageView(this).apply {
+                setImageDrawable(
+                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_search, color(R.color.on_surface_variant), 20)
+                )
+            },
+            LinearLayout.LayoutParams(dp(20), dp(20))
+        )
+        recentsSearch = EditText(this).apply {
+            hint = "بحث في السجل بالاسم أو الرقم…"
+            textSize = 14.5f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            background = null
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setTextColor(color(R.color.on_surface))
+            setHintTextColor(color(R.color.on_surface_variant))
+            isSingleLine = true
+            contentDescription = "بحث في سجل المكالمات"
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) {
+                    recentsClearButton.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    applyRecentsFilter()
+                }
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            })
+        }
+        searchBox.addView(recentsSearch, LinearLayout.LayoutParams(0, dp(48), 1f))
+        recentsClearButton = ImageButton(this).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            visibility = View.GONE
+            contentDescription = "مسح بحث السجل"
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_close, color(R.color.on_surface_variant), 18)
+            )
+            background = UiKit.rippleOval(this@MainActivity, 0x00000000, color(R.color.neutral_ripple))
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                recentsSearch.setText("")
+            }
+        }
+        searchBox.addView(recentsClearButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        column.addView(
+            searchBox,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        )
+
         val emptyData = buildEmptyState(R.drawable.ic_tab_recents)
         recentsEmptyBox = emptyData.box
         recentsEmptyIcon = emptyData.icon
@@ -2578,8 +1954,24 @@ class MainActivity : Activity() {
             onQuickCall = { _, sanitized ->
                 showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim))
             },
-            onRowLongTap = { row, sanitized ->
-                showQuickNumberActions(row.name ?: row.number, row.number, sanitized, row.photoUri)
+            onRowLongPress = { row, sanitized ->
+                MainDialogs.showRecentActionsDialog(
+                    activity = this,
+                    row = row,
+                    sanitized = sanitized,
+                    bgExecutor = bgExecutor,
+                    onCall = { showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim)) },
+                    onCopy = {
+                        val clipboard = getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("رقم الهاتف", row.number))
+                        showFeedback("تم نسخ الرقم.")
+                    },
+                    onSaveContact = {
+                        MainDialogs.openAddContact(this, sanitized) { showFeedback(it) }
+                    },
+                    onBlockChanged = { loadRecents() },
+                    onMessage = { showFeedback(it) }
+                )
             }
         )
         recentsList = ListView(this).apply {
@@ -2597,138 +1989,8 @@ class MainActivity : Activity() {
         return column
     }
 
-    private fun openAddOrEditContactMenu(rawNumber: String?) {
-        val num = rawNumber?.let { NumberSanitizer.sanitize(it) }.orEmpty()
-        if (num.isBlank()) {
-            launchInsertContact(null)
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("حفظ الرقم $num")
-            .setItems(arrayOf("جهة اتصال جديدة", "إضافة لجهة اتصال موجودة")) { _, which ->
-                if (which == 0) {
-                    launchInsertContact(num)
-                } else {
-                    runCatching {
-                        startActivity(
-                            Intent(Intent.ACTION_INSERT_OR_EDIT).apply {
-                                type = ContactsContract.Contacts.CONTENT_ITEM_TYPE
-                                putExtra(ContactsContract.Intents.Insert.PHONE, num)
-                            }
-                        )
-                    }.onFailure {
-                        showFeedback("تعذّر فتح تطبيق جهات الاتصال.")
-                    }
-                }
-            }
-            .setNegativeButton("إلغاء", null)
-            .show()
-    }
-
-    private fun launchInsertContact(rawNumber: String?, name: String? = null) {
-        val intent = Intent(Intent.ACTION_INSERT).apply {
-            type = ContactsContract.RawContacts.CONTENT_TYPE
-            if (!rawNumber.isNullOrBlank()) {
-                putExtra(ContactsContract.Intents.Insert.PHONE, rawNumber)
-            }
-            if (!name.isNullOrBlank()) {
-                putExtra(ContactsContract.Intents.Insert.NAME, name)
-            }
-        }
-        runCatching { startActivity(intent) }.onFailure {
-            showFeedback("تعذّر فتح شاشة إضافة جهة اتصال.")
-        }
-    }
-
-    private fun openSms(rawNumber: String) {
-        val num = NumberSanitizer.sanitize(rawNumber)
-        if (num.isBlank()) return
-        runCatching {
-            startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$num")))
-        }.onFailure {
-            showFeedback("تعذّر فتح تطبيق الرسائل.")
-        }
-    }
-
-    private fun openWhatsAppIfInstalled(rawNumber: String): Boolean {
-        val digits = T9Search.normalizeDigits(rawNumber)
-        val intl = when {
-            digits.startsWith("01") && digits.length == 11 -> "20${digits.drop(1)}"
-            else -> digits
-        }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$intl"))
-        return if (intent.resolveActivity(packageManager) != null) {
-            runCatching { startActivity(intent) }.isSuccess
-        } else {
-            false
-        }
-    }
-
-    private fun canOpenWhatsApp(rawNumber: String): Boolean {
-        val digits = T9Search.normalizeDigits(rawNumber)
-        if (digits.length < 7) return false
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
-        return intent.resolveActivity(packageManager) != null
-    }
-
-    private fun showQuickNumberActions(
-        title: String,
-        rawNumber: String,
-        sanitized: String,
-        photoUri: Uri?
-    ) {
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        if (NumberSanitizer.isDialable(sanitized)) {
-            items.add("اتصال الآن" to {
-                showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim))
-            })
-            items.add("إرسال رسالة SMS" to { openSms(sanitized) })
-            if (canOpenWhatsApp(sanitized)) {
-                items.add("مراسلة واتساب" to { openWhatsAppIfInstalled(sanitized) })
-            }
-            items.add("فتح في لوحة المفاتيح" to {
-                numberInput.setText(sanitized)
-                numberInput.setSelection(numberInput.text.length)
-                showTab(TAB_DIALPAD)
-            })
-        }
-        if (rawNumber.isNotBlank()) {
-            items.add("حفظ / إضافة لجهة اتصال" to {
-                openAddOrEditContactMenu(rawNumber)
-            })
-            val isFav = prefs.isFavorite(rawNumber)
-            items.add((if (isFav) "إزالة من المفضلة" else "إضافة للمفضلة ★") to {
-                val added = prefs.toggleFavorite(rawNumber)
-                refreshFavoritesStrip()
-                filterContacts()
-                showFeedback(if (added) "تمت الإضافة للمفضلة." else "تمت الإزالة من المفضلة.")
-            })
-            items.add("نسخ الرقم" to {
-                val clipboard = getSystemService(ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(ClipData.newPlainText("رقم الهاتف", rawNumber))
-                showFeedback("تم نسخ الرقم.")
-            })
-            items.add("عرض تفاصيل جهة الاتصال" to {
-                showContactDetail(ContactRow(title, rawNumber, photoUri, prefs.isFavorite(rawNumber)))
-            })
-        }
-        if (items.isEmpty()) return
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setItems(items.map { it.first }.toTypedArray()) { _, which ->
-                items[which].second.invoke()
-            }
-            .setNegativeButton("إغلاق", null)
-            .show()
-    }
-
     private fun updateRecentsFilterButtons() {
         if (!::recentsAllButton.isInitialized) return
-        val missedCount = allRecentRows.count {
-            it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE
-        }
-        recentsAllButton.text = if (allRecentRows.isNotEmpty()) "الكل (${allRecentRows.size})" else "الكل"
-        recentsMissedButton.text = if (missedCount > 0) "الفائتة ($missedCount)" else "الفائتة"
         fun style(btn: Button, active: Boolean) {
             btn.background = if (active) {
                 UiKit.rippleRect(
@@ -2752,12 +2014,18 @@ class MainActivity : Activity() {
     private fun applyRecentsFilter() {
         updateRecentsFilterButtons()
         if (!::recentsAdapter.isInitialized) return
-        val filtered = if (recentsMissedOnly) {
+        val query = if (::recentsSearch.isInitialized) recentsSearch.text.toString().trim() else ""
+        val byType = if (recentsMissedOnly) {
             allRecentRows.filter {
                 it.type == CallLog.Calls.MISSED_TYPE || it.type == CallLog.Calls.REJECTED_TYPE
             }
         } else {
             allRecentRows
+        }
+        val filtered = if (query.isEmpty()) {
+            byType
+        } else {
+            byType.filter { T9Search.matchesText(it.name.orEmpty(), it.number, query) }
         }
         if (filtered.isEmpty()) {
             recentsList.visibility = View.GONE
@@ -2770,11 +2038,15 @@ class MainActivity : Activity() {
                     30
                 )
             )
-            recentsEmptyTitle.text = if (allRecentRows.isEmpty()) "لا توجد مكالمات بعد" else "لا توجد مكالمات فائتة"
-            recentsEmptyBody.text = if (allRecentRows.isEmpty()) {
-                "كل مكالماتك الواردة والصادرة والفائتة هتظهر هنا بمجرد إجرائها."
-            } else {
-                "رائع! مفيش مكالمات فائتة أو مرفوضة في السجل."
+            recentsEmptyTitle.text = when {
+                allRecentRows.isEmpty() -> "لا توجد مكالمات بعد"
+                query.isNotEmpty() -> "لا نتائج للبحث"
+                else -> "لا توجد مكالمات فائتة"
+            }
+            recentsEmptyBody.text = when {
+                allRecentRows.isEmpty() -> "كل مكالماتك الواردة والصادرة والفائتة هتظهر هنا بمجرد إجرائها."
+                query.isNotEmpty() -> "جرّب البحث باسم مختلف أو جزء من الرقم."
+                else -> "رائع! مفيش مكالمات فائتة أو مرفوضة في السجل."
             }
             recentsEmptyAction.visibility = View.GONE
         } else {
@@ -2796,7 +2068,7 @@ class MainActivity : Activity() {
             recentsList.visibility = View.GONE
             recentsEmptyBox.visibility = View.VISIBLE
             recentsEmptyTitle.text = "مطلوب تعيين التطبيق كافتراضي"
-            recentsEmptyBody.text = "عيّن «نداء» كتطبيق الاتصال الافتراضي عشان سجل المكالمات يظهر هنا."
+            recentsEmptyBody.text = "عيّن «متصل» كتطبيق الاتصال الافتراضي عشان سجل المكالمات يظهر هنا."
             recentsEmptyAction.text = "تعيين كافتراضي"
             recentsEmptyAction.visibility = View.VISIBLE
             recentsEmptyAction.setOnClickListener { requestDefaultDialer() }
@@ -2822,24 +2094,26 @@ class MainActivity : Activity() {
         recentsLoading = true
         val accountLabels = sims.associate { it.handle.id to it.label }
         val existingContacts = allContacts
+        val canReadContacts =
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         bgExecutor.execute {
-            // Load contact photo map lazily even if user opened Recents before Contacts.
-            val contactsForPhotos = if (existingContacts.isNotEmpty()) {
+            val contactSnapshot = if (existingContacts.isNotEmpty()) {
                 existingContacts
-            } else if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            } else if (canReadContacts) {
                 queryContacts()
             } else {
                 emptyList()
             }
-            val photoMap = contactsForPhotos.mapNotNull { c ->
+            val photoMap = contactSnapshot.mapNotNull { c ->
                 c.photoUri?.let { normalizePhone(c.number) to it }
             }.toMap()
-            val rows = queryRecents(accountLabels, photoMap)
+            val nameMap = contactSnapshot.associate { normalizePhone(it.number) to it.name }
+            val rows = queryRecents(accountLabels, photoMap, nameMap)
             runOnUiThread {
                 recentsLoading = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (allContacts.isEmpty() && contactsForPhotos.isNotEmpty()) {
-                    allContacts = contactsForPhotos
+                if (allContacts.isEmpty() && contactSnapshot.isNotEmpty()) {
+                    allContacts = contactSnapshot
                 }
                 allRecentRows = rows
                 applyRecentsFilter()
@@ -2849,9 +2123,15 @@ class MainActivity : Activity() {
 
     private fun queryRecents(
         accountLabels: Map<String, String>,
-        photoMap: Map<String, Uri>
+        photoMap: Map<String, Uri>,
+        nameMap: Map<String, String>
     ): List<RecentRow> {
         val rows = mutableListOf<RecentRow>()
+        val blockedSet = if (BlockedNumbersHelper.canBlock(this)) {
+            BlockedNumbersHelper.listBlocked(this).map { normalizePhone(it) }.toSet()
+        } else {
+            emptySet()
+        }
         try {
             contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
@@ -2869,15 +2149,18 @@ class MainActivity : Activity() {
             )?.use { cursor ->
                 while (cursor.moveToNext() && rows.size < 200) {
                     val num = cursor.stringOrNull(0) ?: ""
+                    val normalized = normalizePhone(num)
+                    val resolvedName = cursor.stringOrNull(1) ?: nameMap[normalized]
                     rows.add(
                         RecentRow(
-                            name = cursor.stringOrNull(1),
+                            name = resolvedName,
                             number = num,
                             type = cursor.getInt(2),
                             dateMillis = cursor.getLong(3),
                             durationSeconds = cursor.getLong(4),
                             simLabel = cursor.stringOrNull(5)?.let { accountLabels[it] },
-                            photoUri = photoMap[normalizePhone(num)]
+                            photoUri = photoMap[normalized],
+                            isBlocked = normalized.isNotEmpty() && blockedSet.contains(normalized)
                         )
                     )
                 }
@@ -2892,16 +2175,13 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------
 
     private fun buildContactsPanel(): View {
-        val wrapper = FrameLayout(this).apply {
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(dp(16), dp(10), dp(16), dp(4))
         }
 
-        // Rounded search bar with leading icon, clear button, and add-contact icon
+        // Rounded search bar with leading icon & clear button
         val searchBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -2967,25 +2247,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        )
-
-        // Favorites horizontal quick-dial strip
-        favoritesScroll = android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
-        favoritesRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(8))
-        }
-        favoritesScroll.addView(favoritesRow)
-        column.addView(
-            favoritesScroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            ).apply { bottomMargin = dp(10) }
         )
 
         val emptyData = buildEmptyState(R.drawable.ic_tab_contacts)
@@ -3000,9 +2262,6 @@ class MainActivity : Activity() {
             onRowTap = { showContactDetail(it) },
             onQuickCall = { _, sanitized ->
                 showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim))
-            },
-            onRowLongTap = { row ->
-                showQuickNumberActions(row.name, row.number, NumberSanitizer.sanitize(row.number), row.photoUri)
             }
         )
         contactsList = ListView(this).apply {
@@ -3017,117 +2276,70 @@ class MainActivity : Activity() {
             contactsList,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
-        wrapper.addView(
-            column,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
 
-        // Prominent Add Contact Floating Action Button
-        val addFab = LinearLayout(this).apply {
+        val container = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        container.addView(
+            column,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        val addContactFab = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
+            minimumHeight = dp(52)
             elevation = dp(6).toFloat()
-            isClickable = true
-            isFocusable = true
             background = UiKit.gradientRippleRect(
                 this@MainActivity,
                 color(R.color.accent),
                 color(R.color.accent),
-                28f,
+                26f,
                 0x44FFFFFF
             )
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setPadding(dp(18), dp(12), dp(20), dp(12))
             contentDescription = "إضافة جهة اتصال جديدة"
+            isClickable = true
+            isFocusable = true
             UiMotion.pressFeedback(this)
             setOnClickListener {
                 UiKit.tapHaptic(it)
-                launchInsertContact(null)
+                val query = contactsSearch.text.toString().trim()
+                val prefill = query.takeIf { NumberSanitizer.isDialable(NumberSanitizer.sanitize(it)) }
+                MainDialogs.openAddContact(this@MainActivity, prefill) { msg ->
+                    showFeedback(msg)
+                }
             }
-            addView(
-                ImageView(this@MainActivity).apply {
-                    setImageDrawable(
-                        UiKit.tintedIcon(this@MainActivity, R.drawable.ic_person_add, color(R.color.on_call_action), 22)
-                    )
-                },
-                LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) }
-            )
-            addView(TextView(this@MainActivity).apply {
-                text = "إضافة"
-                textSize = 14.5f
-                typeface = UiKit.arabic(this@MainActivity, bold = true)
-                setTextColor(color(R.color.on_call_action))
-            })
         }
-        wrapper.addView(
-            addFab,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52)).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-                bottomMargin = dp(18)
-                marginEnd = dp(18)
+        addContactFab.addView(
+            ImageView(this).apply {
+                setImageDrawable(
+                    UiKit.tintedIcon(this@MainActivity, R.drawable.ic_person_add, color(R.color.on_call_action), 22)
+                )
+            },
+            LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) }
+        )
+        addContactFab.addView(TextView(this).apply {
+            text = "إضافة"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.on_call_action))
+        })
+        container.addView(
+            addContactFab,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(52),
+                Gravity.BOTTOM or Gravity.START
+            ).apply {
+                bottomMargin = dp(16)
+                marginStart = dp(16)
             }
         )
-        return wrapper
-    }
-
-    private fun refreshFavoritesStrip() {
-        if (!::favoritesScroll.isInitialized || !::favoritesRow.isInitialized) return
-        val favSet = prefs.favoriteNumbers
-        val favContacts = allContacts.filter { favSet.contains(normalizePhone(it.number)) }
-        favoritesRow.removeAllViews()
-        if (favContacts.isEmpty()) {
-            favoritesScroll.visibility = View.GONE
-            return
-        }
-        favoritesScroll.visibility = View.VISIBLE
-        favContacts.forEach { contact ->
-            val chip = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutDirection = View.LAYOUT_DIRECTION_RTL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(44)
-                background = UiKit.rippleRect(
-                    this@MainActivity,
-                    color(R.color.accent_container),
-                    22f,
-                    color(R.color.accent_ripple)
-                )
-                setPadding(dp(12), dp(6), dp(14), dp(6))
-                UiMotion.pressFeedback(this)
-                contentDescription = "اتصال سريع بالمفضلة ${contact.name}"
-                setOnClickListener {
-                    UiKit.tapHaptic(it)
-                    val s = NumberSanitizer.sanitize(contact.number)
-                    showFeedback(TelecomHelper.placeCall(this@MainActivity, s, selectedSim))
-                }
-                setOnLongClickListener {
-                    UiKit.tapHaptic(it)
-                    showContactDetail(contact)
-                    true
-                }
-                addView(
-                    ImageView(this@MainActivity).apply {
-                        setImageDrawable(
-                            UiKit.tintedIcon(this@MainActivity, R.drawable.ic_star, color(R.color.warning_amber), 16)
-                        )
-                    },
-                    LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
-                )
-                addView(TextView(this@MainActivity).apply {
-                    text = contact.name
-                    textSize = 13f
-                    typeface = UiKit.arabic(this@MainActivity, bold = true)
-                    setTextColor(color(R.color.accent))
-                    maxLines = 1
-                })
-            }
-            favoritesRow.addView(
-                chip,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply {
-                    marginEnd = dp(8)
-                }
-            )
-        }
+        return container
     }
 
     private fun loadContacts() {
@@ -3203,23 +2415,12 @@ class MainActivity : Activity() {
     private fun filterContacts() {
         if (!::contactsAdapter.isInitialized) return
         val query = contactsSearch.text.toString().trim()
-        val queryDigits = query.filter { it.isDigit() }
         val filtered = if (query.isEmpty()) {
             allContacts
         } else {
-            allContacts.filter {
-                it.name.contains(query, ignoreCase = true) ||
-                    it.number.contains(query) ||
-                    (queryDigits.length >= 2 && normalizePhone(it.number).contains(queryDigits))
-            }
+            allContacts.filter { T9Search.matchesText(it.name, it.number, query) }
         }
-        val favs = prefs.favoriteNumbers
-        val enriched = filtered.map { row ->
-            row.copy(isFavorite = favs.contains(normalizePhone(row.number)))
-        }.sortedByDescending { it.isFavorite }
-        refreshFavoritesStrip()
-        if (enriched.isEmpty()) {
-            contactsAdapter.update(emptyList())
+        if (filtered.isEmpty()) {
             contactsList.visibility = View.GONE
             contactsEmptyBox.visibility = View.VISIBLE
             contactsEmptyTitle.text = if (allContacts.isEmpty()) "لا توجد جهات اتصال" else "لا نتائج للبحث"
@@ -3231,14 +2432,16 @@ class MainActivity : Activity() {
             if (allContacts.isEmpty()) {
                 contactsEmptyAction.text = "إضافة جهة اتصال"
                 contactsEmptyAction.visibility = View.VISIBLE
-                contactsEmptyAction.setOnClickListener { launchInsertContact(null) }
+                contactsEmptyAction.setOnClickListener {
+                    MainDialogs.openAddContact(this, null) { showFeedback(it) }
+                }
             } else {
                 contactsEmptyAction.visibility = View.GONE
             }
         } else {
             contactsEmptyBox.visibility = View.GONE
             contactsList.visibility = View.VISIBLE
-            contactsAdapter.update(enriched)
+            contactsAdapter.update(filtered)
             if (!contactsAnimatedOnce) {
                 contactsAnimatedOnce = true
                 contactsList.layoutAnimation = listEntrance()
@@ -3412,7 +2615,7 @@ class MainActivity : Activity() {
         )
         column.addView(heroCard)
 
-        // Secondary action tiles row 1 (Keypad, SMS, Copy)
+        // Secondary action tiles
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -3424,15 +2627,7 @@ class MainActivity : Activity() {
                 numberInput.setSelection(numberInput.text.length)
                 showTab(TAB_DIALPAD)
             },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
-        )
-        actionsRow.addView(
-            detailActionTile(R.drawable.ic_message, "رسالة SMS") {
-                val row = contactDetailRow ?: return@detailActionTile
-                openSms(row.number)
-            },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(4)
                 marginEnd = dp(4)
             }
         )
@@ -3443,7 +2638,56 @@ class MainActivity : Activity() {
                 clipboard?.setPrimaryClip(ClipData.newPlainText("رقم الهاتف", row.number))
                 showFeedback("تم نسخ الرقم.")
             },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) }
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        )
+        val blockTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(76)
+            background = UiKit.rippleRect(
+                this@MainActivity,
+                color(R.color.surface_elevated),
+                20f,
+                color(R.color.call_red_container),
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(10), dp(14), dp(10), dp(14))
+            isClickable = true
+            isFocusable = true
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                toggleBlockFromContactDetail()
+            }
+        }
+        contactDetailBlockIcon = ImageView(this).apply {
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_block, color(R.color.call_red), 22)
+            )
+        }
+        contactDetailBlockLabel = TextView(this).apply {
+            text = "حظر الرقم"
+            textSize = 13f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.call_red))
+        }
+        blockTile.addView(contactDetailBlockIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
+        blockTile.addView(
+            contactDetailBlockLabel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+        actionsRow.addView(
+            blockTile,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            }
         )
         column.addView(
             actionsRow,
@@ -3452,77 +2696,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         )
-
-        // Secondary action tiles row 2 (Favorite toggle, Save/Edit contact)
-        val actionsRow2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-        }
-        val favTile = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(76)
-            background = UiKit.rippleRect(
-                this@MainActivity,
-                color(R.color.surface_elevated),
-                20f,
-                color(R.color.accent_ripple),
-                color(R.color.stroke_subtle),
-                1f
-            )
-            setPadding(dp(12), dp(14), dp(12), dp(14))
-            isClickable = true
-            isFocusable = true
-            UiMotion.pressFeedback(this)
-            setOnClickListener {
-                UiKit.tapHaptic(it)
-                val row = contactDetailRow ?: return@setOnClickListener
-                val added = prefs.toggleFavorite(row.number)
-                updateDetailFavoriteUi(added)
-                refreshFavoritesStrip()
-                filterContacts()
-                showFeedback(if (added) "تمت الإضافة للمفضلة." else "تمت الإزالة من المفضلة.")
-            }
-        }
-        contactDetailFavIcon = ImageView(this)
-        contactDetailFavLabel = TextView(this).apply {
-            textSize = 13.5f
-            typeface = UiKit.arabic(this@MainActivity, bold = true)
-            setTextColor(color(R.color.on_surface))
-        }
-        favTile.addView(contactDetailFavIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
-        favTile.addView(
-            contactDetailFavLabel,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(6) }
-        )
-        actionsRow2.addView(
-            favTile,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
-        )
-        actionsRow2.addView(
-            detailActionTile(R.drawable.ic_edit, "حفظ / تعديل") {
-                val row = contactDetailRow ?: return@detailActionTile
-                openAddOrEditContactMenu(row.number)
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) }
-        )
-        column.addView(
-            actionsRow2,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        )
         return scroll
-    }
-
-    private fun updateDetailFavoriteUi(isFav: Boolean) {
-        if (!::contactDetailFavIcon.isInitialized) return
-        val tint = color(if (isFav) R.color.warning_amber else R.color.accent)
-        val iconRes = if (isFav) R.drawable.ic_star else R.drawable.ic_star_outline
-        contactDetailFavIcon.setImageDrawable(UiKit.tintedIcon(this, iconRes, tint, 22))
-        contactDetailFavLabel.text = if (isFav) "في المفضلة" else "إضافة للمفضلة"
     }
 
     private fun detailActionTile(iconRes: Int, label: String, onClick: () -> Unit): View =
@@ -3576,8 +2750,53 @@ class MainActivity : Activity() {
         contactDetailAvatar.background = UiKit.avatarGradient(this, row.name)
         contactDetailAvatar.text = UiKit.avatarInitial(row.name)
         UiKit.loadPhoto(this, row.photoUri, contactDetailPhoto, contactDetailAvatar)
-        updateDetailFavoriteUi(prefs.isFavorite(row.number))
+        updateContactBlockState(false)
+        bgExecutor.execute {
+            val blocked = BlockedNumbersHelper.canBlock(this) &&
+                BlockedNumbersHelper.isBlocked(this, row.number)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || contactDetailRow?.number != row.number) return@runOnUiThread
+                updateContactBlockState(blocked)
+            }
+        }
         showTab(TAB_CONTACT_DETAIL)
+    }
+
+    private fun updateContactBlockState(blocked: Boolean) {
+        contactDetailIsBlocked = blocked
+        if (!::contactDetailBlockLabel.isInitialized) return
+        contactDetailBlockLabel.text = if (blocked) "إلغاء الحظر" else "حظر الرقم"
+        val tint = color(if (blocked) R.color.call_green else R.color.call_red)
+        contactDetailBlockLabel.setTextColor(tint)
+        contactDetailBlockIcon.setImageDrawable(
+            UiKit.tintedIcon(this, R.drawable.ic_block, tint, 22)
+        )
+    }
+
+    private fun toggleBlockFromContactDetail() {
+        val row = contactDetailRow ?: return
+        val targetBlocked = !contactDetailIsBlocked
+        bgExecutor.execute {
+            if (!BlockedNumbersHelper.canBlock(this)) {
+                runOnUiThread { showFeedback("عيّن «متصل» كافتراضي لتفعيل حظر الأرقام.") }
+                return@execute
+            }
+            val ok = if (targetBlocked) {
+                BlockedNumbersHelper.block(this, row.number)
+            } else {
+                BlockedNumbersHelper.unblock(this, row.number)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ok) {
+                    updateContactBlockState(targetBlocked)
+                    showFeedback(if (targetBlocked) "تم حظر ${row.name}." else "تم إلغاء حظر ${row.name}.")
+                    if (allRecentRows.isNotEmpty()) loadRecents()
+                } else {
+                    showFeedback("تعذّر تحديث حالة الحظر.")
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3593,38 +2812,27 @@ class MainActivity : Activity() {
         val notificationsOff = getSystemService(NotificationManager::class.java)
             ?.areNotificationsEnabled() == false
         val fullScreenOff = !CallNotification.canUseFullScreenIntent(this)
-        val stepsLeft = (if (!isDefault) 1 else 0) +
-            (if (missing.isNotEmpty()) 1 else 0) +
-            (if (notificationsOff) 1 else 0) +
-            (if (fullScreenOff) 1 else 0)
-
-        setupCard.visibility = if (stepsLeft == 0) View.GONE else View.VISIBLE
+        setupCard.visibility =
+            if (isDefault && missing.isEmpty() && !notificationsOff && !fullScreenOff) {
+                View.GONE
+            } else {
+                View.VISIBLE
+            }
         setupDefaultButton.visibility = if (isDefault) View.GONE else View.VISIBLE
         setupPermissionsButton.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
         setupNotificationsButton.visibility = if (notificationsOff) View.VISIBLE else View.GONE
         setupFullScreenButton.visibility = if (fullScreenOff) View.VISIBLE else View.GONE
 
-        when {
-            !isDefault -> {
-                setupText.text = "عيّن «نداء» كافتراضي ($stepsLeft خطوات متبقية)"
-                setupPrimaryButton.text = "تعيين"
-                setupPrimaryButton.setOnClickListener { requestDefaultDialer() }
+        val stroke = if (fullScreenOff) color(R.color.warning_amber) else color(R.color.accent)
+        setupCard.background = UiKit.rounded(this, color(R.color.surface_elevated), 22f, stroke, 1.5f)
+        setupText.text = buildString {
+            if (!isDefault) append("«متصل» ليس تطبيق الاتصال الافتراضي بعد. ")
+            if (missing.isNotEmpty()) append("صلاحيات الاتصال غير مكتملة. ")
+            if (notificationsOff) append("إشعارات التطبيق مقفولة. ")
+            if (fullScreenOff) {
+                append("⚠ إذن الإشعار بملء الشاشة مقفول — على Android 14+ قد لا تظهر شاشة المكالمة الواردة فوق القفل حتى تفعّله من الإعدادات. ")
             }
-            missing.isNotEmpty() -> {
-                setupText.text = "اطلب صلاحيات الاتصال ($stepsLeft متبقية)"
-                setupPrimaryButton.text = "منح"
-                setupPrimaryButton.setOnClickListener { requestCorePermissions() }
-            }
-            notificationsOff -> {
-                setupText.text = "فعّل إشعارات التطبيق لإظهار المكالمات"
-                setupPrimaryButton.text = "تفعيل"
-                setupPrimaryButton.setOnClickListener { openNotificationSettings() }
-            }
-            else -> {
-                setupText.text = "فعّل إذن الإشعار بملء الشاشة"
-                setupPrimaryButton.text = "فتح"
-                setupPrimaryButton.setOnClickListener { openFullScreenIntentSettings() }
-            }
+            append("أكمل الخطوات المطلوبة ليعمل الاتصال والإشعارات بشكل كامل.")
         }
     }
 
@@ -3650,7 +2858,7 @@ class MainActivity : Activity() {
                 }
             )
         } catch (_: Exception) {
-            showFeedback("افتح الإعدادات > التطبيقات > نداء > الإشعارات.")
+            showFeedback("افتح الإعدادات > التطبيقات > متصل > الإشعارات.")
         }
     }
 
@@ -3680,7 +2888,7 @@ class MainActivity : Activity() {
 
     private fun requestDefaultDialer() {
         if (TelecomHelper.isDefaultDialer(this)) {
-            showFeedback("«نداء» هو تطبيق الاتصال الافتراضي بالفعل.")
+            showFeedback("«متصل» هو تطبيق الاتصال الافتراضي بالفعل.")
             refreshSetup()
             return
         }
@@ -3715,12 +2923,47 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
-        showFeedback("افتح الإعدادات > التطبيقات الافتراضية واختر «نداء».")
+        showFeedback("افتح الإعدادات > التطبيقات الافتراضية واختر «متصل».")
     }
 
     @Deprecated("Legacy result API is used deliberately with framework Activities")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_UNLOCK_RECORDINGS) {
+            awaitingCredentialUnlock = false
+            if (resultCode == RESULT_OK) {
+                recordingsUnlockedThisSession = true
+                refreshRecordings()
+            } else {
+                showFeedback("تم إلغاء فتح قفل التسجيلات.")
+            }
+            return
+        }
+        if (requestCode == REQUEST_EXPORT_SETTINGS && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            bgExecutor.execute {
+                val ok = MainDialogs.writeBackupToUri(this, uri, prefs)
+                runOnUiThread {
+                    showFeedback(if (ok) "تم تصدير الإعدادات بنجاح." else "تعذّر تصدير الإعدادات.")
+                }
+            }
+            return
+        }
+        if (requestCode == REQUEST_IMPORT_SETTINGS && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            bgExecutor.execute {
+                val ok = MainDialogs.readBackupFromUri(this, uri, prefs)
+                runOnUiThread {
+                    if (ok) {
+                        showFeedback("تم استيراد الإعدادات.")
+                        recreate()
+                    } else {
+                        showFeedback("ملف الإعدادات غير صالح أو تعذّرت قراءته.")
+                    }
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_RECORDINGS_FOLDER && resultCode == RESULT_OK) {
             val uri = data?.data
             if (uri != null) {
@@ -3735,7 +2978,7 @@ class MainActivity : Activity() {
                     }
                     recordingMetaCache.evictAll()
                     refreshRecordings()
-                    showFeedback("تم تحديث مجلد حفظ التسجيلات.")
+                    showFeedback("تم تحديث مجلد حفظ التسجيلات (غير مشفّر).")
                 } catch (_: SecurityException) {
                     showFeedback("تعذّر حفظ صلاحية المجلد المحدد.")
                 }
@@ -3745,7 +2988,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_ROLE || requestCode == REQUEST_ROLE_FALLBACK) {
             showFeedback(
                 if (TelecomHelper.isDefaultDialer(this)) {
-                    "تم تعيين «نداء» كتطبيق اتصال افتراضي."
+                    "تم تعيين «متصل» كتطبيق اتصال افتراضي."
                 } else {
                     "لم يُعيَّن التطبيق كافتراضي بعد (${if (resultCode == RESULT_OK) "RESULT_OK" else "RESULT_CANCELED"})."
                 }
@@ -3812,32 +3055,17 @@ class MainActivity : Activity() {
             val info = packageManager.getPackageInfo(packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
         }
-        val fullScreenState = if (CallNotification.canUseFullScreenIntent(this)) "متاح" else "غير متاح"
-        val recMode = CallRecorder.SourceMode.fromKey(prefs.recordingSourceMode).key
-        val recHelper = if (RecorderAccessibilityService.isEnabled(this)) "مفعّل" else "غير مفعّل"
-        val helperBound = RecorderAccessibilityService.isConnected
-        val speakerAssist = if (prefs.speakerAssistOnRecord) "مفعّل" else "معطّل"
-        val boostVol = if (prefs.boostSpeakerVolumeOnRecord) "مفعّل" else "معطّل"
-        val proxDisabled = prefs.disableProximityScreenOff
-        val activeFmt = CallRecorder.activeFormatLabel ?: "—"
-        val cubeMode = prefs.cubeHelperModeEnabled
-        val voipApp = RecorderAccessibilityService.activeVoipApp ?: "—"
-        val ttsEnabled = prefs.announceCallerEnabled
-        val ttsStatus = CallerAnnouncer.lastStatus.name
         return "Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
             " | ${Build.MANUFACTURER} ${Build.MODEL}" +
-            "\nنسخة التطبيق: $version (نداء)" +
+            "\nنسخة التطبيق: $version" +
             "\nisRoleAvailable(ROLE_DIALER)=" +
             (if (roleManager == null) "—" else safe { roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) }) +
             " | isRoleHeld=" +
             (if (roleManager == null) "—" else safe { roleManager.isRoleHeld(RoleManager.ROLE_DIALER) }) +
             "\ndefaultDialerPackage=" + safe { telecomManager?.defaultDialerPackage } +
             "\nمعالجات ACTION_DIAL بلا رقم=$bareDial، بـtel=$telDial، خدمات InCallService=$inCallServices" +
-            "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"} | المفضلة=${prefs.favoriteNumbers.size}" +
-            "\nإشعار ملء الشاشة: $fullScreenState | proximityDisabled=$proxDisabled" +
-            "\nالتسجيل: وضع=$recMode | صيغة=$activeFmt | مساعد=$recHelper (bound=$helperBound, cube=$cubeMode, voip=$voipApp)" +
-            "\nمساعدة المكبر=$speakerAssist | boostVol=$boostVol | نطق المتصل=$ttsEnabled ($ttsStatus)" +
-            (CallRecorder.lastError?.let { "\nآخر خطأ تسجيل: $it" } ?: "") +
+            "\nشرائح متاحة=${sims.size}، المختارة=${selectedSim?.label ?: "النظام"}" +
+            "\nإشعار ملء الشاشة: " + (if (CallNotification.canUseFullScreenIntent(this)) "متاح" else "غير متاح") +
             "\nأحداث الجلسة: " +
             CallSession.diagnosticEvents().ifEmpty { listOf("لا أحداث بعد") }.joinToString("؛ ")
     }
@@ -4035,7 +3263,9 @@ class MainActivity : Activity() {
     }
 
     private fun dp(value: Int): Int = UiKit.dp(this, value)
-    private fun color(resId: Int): Int = getColor(resId)
+    private fun color(resId: Int): Int =
+        if (::prefs.isInitialized) UiKit.resolveColor(this, resId, prefs.accentTheme)
+        else getColor(resId)
     private fun Cursor.stringOrNull(index: Int): String? =
         if (isNull(index)) null else getString(index)?.takeIf { it.isNotBlank() }
 
@@ -4052,5 +3282,8 @@ class MainActivity : Activity() {
         const val REQUEST_CONTACTS = 4205
         const val REQUEST_RECORD_AUDIO = 4206
         const val REQUEST_RECORDINGS_FOLDER = 4207
+        const val REQUEST_UNLOCK_RECORDINGS = 4208
+        const val REQUEST_EXPORT_SETTINGS = 4209
+        const val REQUEST_IMPORT_SETTINGS = 4210
     }
 }
