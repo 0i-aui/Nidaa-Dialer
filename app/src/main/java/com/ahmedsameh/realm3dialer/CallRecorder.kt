@@ -22,9 +22,11 @@ import java.util.Locale
  * - Default storage is PRIVATE internal app storage (`context.filesDir/Recordings`).
  * - Legacy files in `getExternalFilesDir/Music/Recordings` remain readable read-only.
  * - Never overwrites an active cellular call's `AudioManager.MODE_IN_CALL`.
- * - Attempts direct telephony sources first (`VOICE_CALL`, dual-track `VOICE_DOWNLINK + MIC`)
- *   at telephony-safe 16 kHz / 8 kHz rates before falling back to acoustic microphone capture
- *   (`AudioPcmRecorder` with high-pass filter + adaptive AGC, or `MediaRecorder`).
+ * - Attempts candidates from [RecordingPlan] in order (direct line, dual-track downlink+mic,
+ *   then acoustic microphone with high-pass + adaptive AGC) and *verifies actual non-zero
+ *   audio* shortly after each start. A candidate that delivers digital silence — what
+ *   Android 10's telephony policy hands ordinary apps for `VOICE_CALL` — is discarded and
+ *   the next candidate takes over, instead of committing to a silent recording.
  * - Strictly honest: flags `isMicOnlyFallback` whenever direct line capture is blocked by
  *   Android 10, detects silent downlink / silent recording, and never claims both parties
  *   are recorded when only the microphone is available.
@@ -74,6 +76,13 @@ object CallRecorder {
     private var capturedNonZeroPrimary: Boolean = false
     private var silenceAlertPosted: Boolean = false
     private var downlinkAlertPosted: Boolean = false
+    private var candidateQueue: List<RecordingPlan.CaptureCandidate> = emptyList()
+    private var candidateIndex: Int = -1
+    private var currentCandidate: RecordingPlan.CaptureCandidate? = null
+    private var candidateVerified: Boolean = false
+    @Volatile private var recordingSession: Int = 0
+    private var activeNumber: String? = null
+    private var samplerThread: Thread? = null
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -106,16 +115,6 @@ object CallRecorder {
         val descriptor: ParcelFileDescriptor?
     )
 
-    private data class CaptureAttempt(
-        val usePcm: Boolean,
-        val primarySource: Int,
-        val secondarySource: Int?,
-        val sampleRate: Int,
-        val enableAgc: Boolean,
-        val label: String,
-        val micOnly: Boolean
-    )
-
     @Synchronized
     fun start(context: Context, number: String?): Boolean {
         if (isRecording) return true
@@ -130,6 +129,8 @@ object CallRecorder {
         capturedNonZeroPrimary = false
         silenceAlertPosted = false
         downlinkAlertPosted = false
+        candidateVerified = false
+        activeNumber = number
 
         if (!hasPermission(context)) {
             val msg = "يلزم منح صلاحية الميكروفون لتسجيل المكالمة."
@@ -138,8 +139,6 @@ object CallRecorder {
             return false
         }
 
-        val timestamp = System.currentTimeMillis()
-        val customUri = selectedFolderUri(context)
         val manager = context.getSystemService(AudioManager::class.java)
         val initialMode = manager?.mode
         try {
@@ -153,94 +152,30 @@ object CallRecorder {
                 previousAudioMode = null
             }
 
-            val attempts = listOf(
-                // 1) Direct two-way telephony capture (works if ROM/HAL allows it)
-                CaptureAttempt(false, MediaRecorder.AudioSource.VOICE_CALL, null, 16_000, false, "الخط المباشر", false),
-                CaptureAttempt(false, MediaRecorder.AudioSource.VOICE_CALL, null, 8_000, false, "الخط المباشر", false),
-                CaptureAttempt(true, MediaRecorder.AudioSource.VOICE_CALL, null, 16_000, false, "الخط المباشر", false),
-                CaptureAttempt(true, MediaRecorder.AudioSource.VOICE_CALL, null, 8_000, false, "الخط المباشر", false),
-                // 2) Direct downlink + microphone dual-track mix
-                CaptureAttempt(true, MediaRecorder.AudioSource.VOICE_DOWNLINK, MediaRecorder.AudioSource.MIC, 16_000, false, "خط + ميكروفون", false),
-                CaptureAttempt(true, MediaRecorder.AudioSource.VOICE_DOWNLINK, MediaRecorder.AudioSource.MIC, 8_000, false, "خط + ميكروفون", false),
-                // 3) Honest acoustic fallback: raw mic + high-pass filter + adaptive AGC for speakerphone
-                CaptureAttempt(true, MediaRecorder.AudioSource.VOICE_RECOGNITION, null, 16_000, true, "ميكروفون معزّز", true),
-                CaptureAttempt(false, MediaRecorder.AudioSource.VOICE_RECOGNITION, null, 16_000, false, "ميكروفون", true),
-                CaptureAttempt(false, MediaRecorder.AudioSource.VOICE_COMMUNICATION, null, 16_000, false, "ميكروفون", true),
-                CaptureAttempt(false, MediaRecorder.AudioSource.MIC, null, 16_000, false, "ميكروفون", true)
-            )
-
-            for (attempt in attempts) {
-                val ext = if (attempt.usePcm) "wav" else "m4a"
-                val mime = if (attempt.usePcm) "audio/wav" else "audio/mp4"
-                val targetName = buildFileName(number, timestamp, ext)
-                val target = openOutputTarget(context, customUri, targetName, mime) ?: continue
-
-                val started = if (attempt.usePcm) {
-                    val rec = AudioPcmRecorder(
-                        context = context.applicationContext,
-                        primarySource = attempt.primarySource,
-                        secondarySource = attempt.secondarySource,
-                        sampleRate = attempt.sampleRate,
-                        enableAgc = attempt.enableAgc,
-                        targetFile = target.file,
-                        targetUri = target.uri,
-                        targetDescriptor = target.descriptor
-                    )
-                    if (rec.start()) {
-                        pcmRecorder = rec
-                        mediaRecorder = null
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    val mr = createMediaRecorder(
-                        source = attempt.primarySource,
-                        sampleRate = attempt.sampleRate,
-                        file = target.file,
-                        descriptor = target.descriptor
-                    )
-                    if (mr != null) {
-                        mediaRecorder = mr
-                        pcmRecorder = null
-                        true
-                    } else {
-                        false
-                    }
+            val armed = RecorderAccessibilityService.isArmed(context)
+            candidateQueue = RecordingPlan.buildCandidates(armed)
+            var startedIndex = -1
+            for ((index, attempt) in candidateQueue.withIndex()) {
+                if (startCandidateLocked(context, attempt, number)) {
+                    startedIndex = index
+                    break
                 }
-
-                if (started) {
-                    activeFile = target.file
-                    activeUri = target.uri
-                    activeDescriptor = target.descriptor
-                    recordingContext = context.applicationContext
-                    isRecording = true
-                    startElapsedMillis = SystemClock.elapsedRealtime()
-                    activeSourceLabel = attempt.label
-                    activeSourceId = attempt.primarySource
-                    activeIsDualTrackDownlink =
-                        attempt.primarySource == MediaRecorder.AudioSource.VOICE_DOWNLINK &&
-                            attempt.secondarySource != null
-                    isMicOnlyFallback = attempt.micOnly
-
-                    val fmt = if (attempt.usePcm) "wav" else "m4a"
-                    CallSession.logDiagnostic(
-                        "recorder started source=${attempt.primarySource} fmt=$fmt sr=${attempt.sampleRate} " +
-                            "micOnly=${attempt.micOnly} mode=$initialMode internal=${customUri == null}"
-                    )
-
-                    if (attempt.micOnly && CallSession.audioState?.route != CallAudioState.ROUTE_SPEAKER) {
-                        CallNotification.postRecordingAlert(
-                            context,
-                            "تسجيل عبر الميكروفون فقط",
-                            "نظام Android 10 يمنع تسجيل الخط المباشر — فعّل مكبر الصوت لتسجيل صوت الطرف الآخر."
-                        )
-                    }
-                    return true
-                }
-                cleanupFailedTarget(context, target)
             }
-            throw IllegalStateException("تعذّر بدء التسجيل على هذا الجهاز")
+            if (startedIndex < 0) throw IllegalStateException("تعذّر بدء التسجيل على هذا الجهاز")
+
+            candidateIndex = startedIndex
+            currentCandidate = candidateQueue[startedIndex]
+            candidateVerified = false
+            recordingSession++
+            val session = recordingSession
+            CallSession.logDiagnostic(
+                "recorder started idx=$startedIndex kind=${currentCandidate?.kind} " +
+                    "micOnly=${currentCandidate?.micOnly} armed=$armed mode=$initialMode " +
+                    "internal=${selectedFolderUri(context) == null}"
+            )
+            announceMicOnlyIfNeeded(context, currentCandidate!!)
+            startSamplerLocked(context.applicationContext, session)
+            return true
         } catch (e: Exception) {
             restoreAudioMode()
             val msg = e.message ?: "تعذّر بدء تسجيل المكالمة على هذا الجهاز."
@@ -249,6 +184,206 @@ object CallRecorder {
             CallNotification.postRecordingAlert(context, "فشل تسجيل المكالمة", msg)
             return false
         }
+    }
+
+    /** Starts one candidate backend. Caller must hold the [CallRecorder] lock. */
+    private fun startCandidateLocked(
+        context: Context,
+        attempt: RecordingPlan.CaptureCandidate,
+        number: String?
+    ): Boolean {
+        val customUri = selectedFolderUri(context)
+        val ext = if (attempt.usePcm) "wav" else "m4a"
+        val mime = if (attempt.usePcm) "audio/wav" else "audio/mp4"
+        val targetName = buildFileName(number, System.currentTimeMillis(), ext)
+        val target = openOutputTarget(context, customUri, targetName, mime) ?: return false
+
+        val started = if (attempt.usePcm) {
+            val rec = AudioPcmRecorder(
+                context = context.applicationContext,
+                primarySource = attempt.primarySource,
+                secondarySource = attempt.secondarySource,
+                sampleRate = attempt.sampleRate,
+                enableAgc = attempt.enableAgc,
+                targetFile = target.file,
+                targetUri = target.uri,
+                targetDescriptor = target.descriptor
+            )
+            if (rec.start()) {
+                pcmRecorder = rec
+                mediaRecorder = null
+                true
+            } else {
+                false
+            }
+        } else {
+            val mr = createMediaRecorder(
+                source = attempt.primarySource,
+                sampleRate = attempt.sampleRate,
+                file = target.file,
+                descriptor = target.descriptor
+            )
+            if (mr != null) {
+                mediaRecorder = mr
+                pcmRecorder = null
+                true
+            } else {
+                false
+            }
+        }
+
+        if (!started) {
+            cleanupFailedTarget(context, target)
+            return false
+        }
+        activeFile = target.file
+        activeUri = target.uri
+        activeDescriptor = target.descriptor
+        recordingContext = context.applicationContext
+        isRecording = true
+        startElapsedMillis = SystemClock.elapsedRealtime()
+        activeSourceLabel = attempt.label
+        activeSourceId = attempt.primarySource
+        activeIsDualTrackDownlink =
+            attempt.kind == RecordingPlan.CaptureKind.DUAL_DOWNLINK_MIC
+        isMicOnlyFallback = attempt.micOnly
+        return true
+    }
+
+    private fun announceMicOnlyIfNeeded(context: Context, attempt: RecordingPlan.CaptureCandidate) {
+        if (attempt.micOnly && CallSession.audioState?.route != CallAudioState.ROUTE_SPEAKER) {
+            CallNotification.postRecordingAlert(
+                context,
+                "تسجيل عبر الميكروفون فقط",
+                "نظام Android 10 يمنع تسجيل الخط المباشر غالبًا — فعّل مكبر الصوت لالتقاط صوت الطرف الآخر. التسجيل موسوم كمكروفون فقط."
+            )
+        }
+    }
+
+    /**
+     * Stops the current backend and deletes its output without alerts.
+     * Used when a candidate proved silent and the next one takes over.
+     * Caller must hold the lock; [isRecording] stays true.
+     */
+    private fun stopActiveQuietlyLocked() {
+        val mr = mediaRecorder
+        val pcm = pcmRecorder
+        val file = activeFile
+        val descriptor = activeDescriptor
+        val uri = activeUri
+        val ctx = recordingContext
+        mediaRecorder = null
+        pcmRecorder = null
+        activeFile = null
+        activeUri = null
+        activeDescriptor = null
+        activeIsDualTrackDownlink = false
+        if (pcm != null) runCatching { pcm.stop() }
+        if (mr != null) {
+            runCatching { mr.stop() }
+            runCatching { mr.reset() }
+            runCatching { mr.release() }
+        }
+        runCatching { descriptor?.close() }
+        file?.takeIf { it.exists() }?.delete()
+        uri?.let { u -> runCatching { ctx?.contentResolver?.delete(u, null, null) } }
+    }
+
+    private fun resetCandidateFlagsLocked() {
+        capturedNonZeroAudio = false
+        capturedNonZeroPrimary = false
+        silenceWarning = false
+        downlinkSilentWarning = false
+        silenceAlertPosted = false
+        downlinkAlertPosted = false
+        lastPeakAmplitude = 0
+    }
+
+    /**
+     * Watchdog: if the current PCM candidate produced no non-zero audio
+     * within [RecordingPlan.VERIFY_DELAY_MS], discard it (its file only
+     * contains digital silence) and advance to the next candidate.
+     * Caller must hold the lock.
+     */
+    private fun maybeFallbackLocked(context: Context) {
+        if (!isRecording || candidateVerified) return
+        val attempt = currentCandidate ?: return
+        if (!attempt.usePcm) {
+            candidateVerified = true
+            return
+        }
+        if (elapsedMillis() < RecordingPlan.VERIFY_DELAY_MS) return
+        val pcm = pcmRecorder
+        val peak = pcm?.peakAmplitude ?: 0
+        val primaryPeak = pcm?.primaryPeakAmplitude ?: 0
+        if (RecordingPlan.isAudible(attempt, peak, primaryPeak)) {
+            candidateVerified = true
+            return
+        }
+
+        CallSession.logDiagnostic(
+            "recorder candidate silent idx=$candidateIndex kind=${attempt.kind}; discarding"
+        )
+        stopActiveQuietlyLocked()
+        var nextIndex = candidateIndex + 1
+        while (nextIndex < candidateQueue.size) {
+            val next = candidateQueue[nextIndex]
+            if (startCandidateLocked(context, next, activeNumber)) {
+                candidateIndex = nextIndex
+                currentCandidate = next
+                candidateVerified = false
+                resetCandidateFlagsLocked()
+                CallSession.logDiagnostic(
+                    "recorder fallback started idx=$nextIndex kind=${next.kind} micOnly=${next.micOnly}"
+                )
+                announceMicOnlyIfNeeded(context, next)
+                CallSession.refreshNotifications()
+                return
+            }
+            nextIndex++
+        }
+        // Nothing else opens: restart the silent candidate as a last resort
+        // (an open-but-quiet acoustic file beats no recording) and let the
+        // silence alerts warn the user honestly.
+        if (startCandidateLocked(context, attempt, activeNumber)) {
+            candidateVerified = true
+            currentCandidate = attempt
+            resetCandidateFlagsLocked()
+            return
+        }
+        isRecording = false
+        recordingSession++
+        candidateVerified = true
+        val msg = "تعذّر بدء التسجيل على هذا الجهاز."
+        lastError = msg
+        CallNotification.postRecordingAlert(context, "فشل تسجيل المكالمة", msg)
+        CallSession.refreshNotifications()
+    }
+
+    /**
+     * Background level sampler + watchdog. Runs independently of any UI so
+     * silence warnings and candidate verification keep working with the
+     * screen off or the in-call screen hidden.
+     */
+    private fun startSamplerLocked(context: Context, session: Int) {
+        samplerThread?.interrupt()
+        val thread = Thread({
+            while (recordingSession == session && isRecording) {
+                try {
+                    Thread.sleep(RecordingPlan.SAMPLE_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                synchronized(this@CallRecorder) {
+                    if (recordingSession == session && isRecording) {
+                        sampleAmplitude(context)
+                        maybeFallbackLocked(context)
+                    }
+                }
+            }
+        }, "NidaaRecorderSampler")
+        samplerThread = thread
+        thread.start()
     }
 
     private fun openOutputTarget(
@@ -382,6 +517,9 @@ object CallRecorder {
 
     @Synchronized
     fun stop(): File? {
+        recordingSession++
+        samplerThread?.interrupt()
+        samplerThread = null
         val mr = mediaRecorder
         val pcm = pcmRecorder
         val file = activeFile
@@ -401,6 +539,10 @@ object CallRecorder {
         activeUri = null
         activeDescriptor = null
         activeIsDualTrackDownlink = false
+        currentCandidate = null
+        candidateQueue = emptyList()
+        candidateIndex = -1
+        candidateVerified = false
         val wasRecording = isRecording
         isRecording = false
         startElapsedMillis = 0L
@@ -539,9 +681,14 @@ object CallRecorder {
 
     internal fun buildFileName(number: String?, timestampMillis: Long, ext: String = "m4a"): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMillis))
-        val safeDigits = number?.filter { it.isDigit() || it == '+' }?.take(20)?.takeIf { it.isNotEmpty() } ?: "unknown"
+        val digits = number?.filter { it.isDigit() }?.take(20)?.takeIf { it.isNotEmpty() }
+        // Privacy: never embed the full phone number in the file name (it
+        // leaks into shared/external folders). New recordings carry only a
+        // masked suffix; older recordings keep their full-number names and
+        // extractNumberFromFileName still parses them.
+        val suffix = if (digits == null) "unknown" else "xxxx" + digits.takeLast(4)
         val safeExt = ext.trimStart('.').lowercase(Locale.US).ifEmpty { "m4a" }
-        return "call_${stamp}_${safeDigits}.$safeExt"
+        return "call_${stamp}_$suffix.$safeExt"
     }
 
     internal fun formatFileSize(bytes: Long): String {

@@ -1,28 +1,31 @@
-# Stable signing key (rotated to dialer-release-v4)
+# Stable signing key (dialer-release-v4)
 
-`dialer.keystore.b64` is a dedicated signing key kept in this private
-repository so CI builds install over previous builds instead of forcing
-an uninstall (each CI runner otherwise generates a different debug key).
+Release builds are signed with one stable key so updates install over
+previous builds instead of forcing an uninstall/reinstall (which would
+also delete recordings kept in private internal storage).
 
-The first key and its passwords were committed in repository history,
-so Ahmed retired it: anyone who could read the history could sign
-updates with it. The replacement key is read in CI from GitHub Secrets
-(`DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`, `DIALER_KEY_PASSWORD`) —
-never hard-code these values in workflow files. A previous workflow
-revision exposed the replacement passwords in Git history; rotate all
-three GitHub Secrets before creating another release. Gradle reads them
-from the environment in CI, or from the git-ignored `local.properties`
-(`dialer.storePassword`, `dialer.keyAlias`, `dialer.keyPassword`) for
-local builds. The release workflow runs `verifyReleaseSigning` first and
-reports whether the store password, alias, or key password is wrong before
-Gradle starts packaging. Rotating meant one uninstall/reinstall on Ahmed's
-phone; updates after that install over the previous build again.
+## Where the material lives (since v1.1.0)
 
-The current alias is `dialer-release-v4`. This rotation intentionally
-requires uninstalling builds signed by the previous key before installing the
-new release.
+- **Keystore**: the `DIALER_KEYSTORE_B64` GitHub Secret (base64 of the
+  JKS keystore). Gradle decodes it from the environment in CI. The file
+  `signing/dialer.keystore.b64` is a legacy local fallback only: it is
+  git-ignored and must never be committed again.
+- **Passwords/alias**: `DIALER_STORE_PASSWORD`, `DIALER_KEY_ALIAS`,
+  `DIALER_KEY_PASSWORD` GitHub Secrets. Local builds read them from the
+  git-ignored `local.properties` (`dialer.storePassword`,
+  `dialer.keyAlias`, `dialer.keyPassword`).
 
-Anyone who can read this repository gets the keystore file, so the
-passwords must stay long and secret-only. Move the keystore itself
-into GitHub Secrets before sharing the app, publishing it, or adding
-anyone to the repository.
+Never hard-code these values in workflow files, sources, or chat.
+
+## Residual risk (read before sharing this repo)
+
+Older revisions of this private repository still contain the base64
+keystore in git history, and a previous workflow revision exposed
+passwords in history. Anyone who ever gains read access to that history
+plus the passwords could sign updates. The key was kept (not rotated in
+v1.1.0) to preserve install-over updates and on-device recordings.
+
+Before adding any collaborator or publishing the repo: generate a new
+keystore, update all four GitHub Secrets, accept one
+uninstall/reinstall on the phone (export recordings first), and rotate
+the exposed passwords.

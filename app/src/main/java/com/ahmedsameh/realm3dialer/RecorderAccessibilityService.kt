@@ -14,6 +14,14 @@ import android.view.accessibility.AccessibilityEvent
  * - android:canRetrieveWindowContent="false" (never reads messages, screen text, or contacts).
  * - Only inspects window package name on TYPE_WINDOW_STATE_CHANGED when the user
  *   opts into Cube Helper Mode, solely to recognize call/VoIP state transitions.
+ * - When Cube Helper Mode is on and this service is connected, this app process
+ *   runs as an enabled accessibility UID. Android 10's audio policy privileges
+ *   such a UID for microphone capture during a call (VOICE_RECOGNITION source) —
+ *   the same legitimate mechanism Cube ACR Helper relies on. This never unlocks
+ *   the digital telephony line (VOICE_CALL still requires the signature-level
+ *   CAPTURE_AUDIO_OUTPUT), so recordings made this way are labelled
+ *   microphone-only and the other party is heard only acoustically through the
+ *   earpiece/speakerphone.
  * - Tracks [isConnected] separately from [isEnabled] because Realme UI 1.0's
  *   Phone Manager can silently kill a bound service while Settings still shows it ON.
  */
@@ -95,5 +103,13 @@ class RecorderAccessibilityService : AccessibilityService() {
             ) ?: return false
             return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
         }
+
+        /**
+         * True when the user enabled Cube Helper Mode in settings and this
+         * service is actually bound right now (Realme UI can kill the binding
+         * while Settings still shows it on, hence [isConnected]).
+         */
+        fun isArmed(context: Context): Boolean =
+            isConnected && DialPrefs(context).cubeHelperModeEnabled
     }
 }

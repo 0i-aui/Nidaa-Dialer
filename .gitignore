@@ -11,3 +11,8 @@ captures/
 *.apk
 *.aab
 .DS_Store
+debug.keystore
+signing/dialer.keystore.b64
+signing/dialer.keystore
+logs-local/
+.kotlin/

@@ -1,16 +1,18 @@
 package com.ahmedsameh.realm3dialer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CallRecorderTest {
 
     @Test
-    fun buildsSafeFileNameWithNumber() {
+    fun buildsMaskedFileNameWithoutFullNumber() {
         val name = CallRecorder.buildFileName("+20 100-123-4567", 1_700_000_000_000L)
         assertTrue(name.startsWith("call_"))
-        assertTrue(name.endsWith("_+201001234567.m4a"))
+        assertTrue(name.endsWith("_xxxx4567.m4a"))
+        assertFalse(name.contains("201001234567"))
     }
 
     @Test
@@ -42,12 +44,17 @@ class CallRecorderTest {
             CallRecorder.extractNumberFromFileName("call_20261226_210800_unknown.m4a")
         )
         assertEquals(null, CallRecorder.extractNumberFromFileName("other.m4a"))
+        // New masked names still parse (UI shows them as ••••4567).
+        assertEquals(
+            "xxxx4567",
+            CallRecorder.extractNumberFromFileName("call_20261226_210800_xxxx4567.wav")
+        )
     }
 
     @Test
-    fun buildsSafeWavFileName() {
+    fun buildsMaskedWavFileName() {
         val name = CallRecorder.buildFileName("+20 100-123-4567", 1_700_000_000_000L, "wav")
         assertTrue(name.startsWith("call_"))
-        assertTrue(name.endsWith("_+201001234567.wav"))
+        assertTrue(name.endsWith("_xxxx4567.wav"))
     }
 }

@@ -238,7 +238,7 @@ object MainDialogs {
                 bgExecutor.execute {
                     if (!BlockedNumbersHelper.canBlock(activity)) {
                         activity.runOnUiThread {
-                            onMessage("يتطلب حظر الأرقام تعيين «متصل» كتطبيق اتصال افتراضي.")
+                            onMessage("يتطلب حظر الأرقام تعيين «نداء» كتطبيق اتصال افتراضي.")
                         }
                         return@execute
                     }
@@ -281,7 +281,7 @@ object MainDialogs {
                 if (!allowed) {
                     AlertDialog.Builder(activity)
                         .setTitle("الأرقام المحظورة")
-                        .setMessage("حظر الأرقام عبر النظام متاح فقط عندما يكون «متصل» هو تطبيق الاتصال الافتراضي.")
+                        .setMessage("حظر الأرقام عبر النظام متاح فقط عندما يكون «نداء» هو تطبيق الاتصال الافتراضي.")
                         .setPositiveButton("حسنًا", null)
                         .show()
                     return@runOnUiThread

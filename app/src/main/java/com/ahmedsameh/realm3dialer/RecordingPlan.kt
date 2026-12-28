@@ -1,0 +1,100 @@
+package com.ahmedsameh.realm3dialer
+
+/**
+ * Pure, JVM-testable recording-candidate policy for Android 10 / Realme 3.
+ *
+ * Why this exists: since Android 10, capturing the telephony stream itself
+ * (`VOICE_CALL` / `VOICE_DOWNLINK`) requires the signature-level
+ * `CAPTURE_AUDIO_OUTPUT` permission, which ordinary sideloaded apps cannot
+ * hold. On such devices those sources either fail to open or — worse —
+ * open successfully and deliver digital silence. A recorder that commits
+ * to the first source that merely *opens* therefore records silence (or a
+ * single acoustic side) while claiming success.
+ *
+ * The plan is a short ordered candidate list. [CallRecorder] tries them in
+ * order and *verifies actual non-zero audio* shortly after each start; a
+ * candidate that stays silent is discarded and the next one takes over.
+ * Microphone candidates are always labelled honestly as microphone-only:
+ * the other party is then only picked up acoustically through the
+ * earpiece/speaker, never as a digital line recording.
+ */
+object RecordingPlan {
+
+    // Values mirror android.media.MediaRecorder.AudioSource constants.
+    const val SRC_MIC = 1
+    const val SRC_VOICE_DOWNLINK = 3
+    const val SRC_VOICE_CALL = 4
+    const val SRC_VOICE_RECOGNITION = 6
+
+    /** How long a PCM candidate may run before its audio must be non-zero. */
+    const val VERIFY_DELAY_MS = 2_000L
+
+    /** Sampler/watchdog tick while recording. */
+    const val SAMPLE_INTERVAL_MS = 500L
+
+    enum class CaptureKind { DIGITAL_LINE, DUAL_DOWNLINK_MIC, MIC_A11Y, MIC }
+
+    data class CaptureCandidate(
+        val kind: CaptureKind,
+        val primarySource: Int,
+        val secondarySource: Int?,
+        val usePcm: Boolean,
+        val sampleRate: Int,
+        val enableAgc: Boolean,
+        val label: String,
+        /** True when only the microphone is captured (other side acoustic only). */
+        val micOnly: Boolean
+    )
+
+    fun buildCandidates(accessibilityArmed: Boolean): List<CaptureCandidate> = listOf(
+        // 1) Digital line capture. Kept first because some ROMs still route
+        //    it to apps; the watchdog discards it if it delivers silence.
+        CaptureCandidate(
+            CaptureKind.DIGITAL_LINE, SRC_VOICE_CALL, null,
+            usePcm = true, sampleRate = 16_000, enableAgc = false,
+            label = "الخط المباشر", micOnly = false
+        ),
+        // 2) Downlink + microphone dual track (verified on its primary track).
+        CaptureCandidate(
+            CaptureKind.DUAL_DOWNLINK_MIC, SRC_VOICE_DOWNLINK, SRC_MIC,
+            usePcm = true, sampleRate = 16_000, enableAgc = false,
+            label = "خط + ميكروفون", micOnly = false
+        ),
+        // 3) Voice-recognition microphone with AGC. When our own
+        //    accessibility service is enabled and connected (Cube Helper
+        //    mode), Android 10's audio policy treats this process as a
+        //    privileged accessibility UID that may capture during a call.
+        CaptureCandidate(
+            if (accessibilityArmed) CaptureKind.MIC_A11Y else CaptureKind.MIC,
+            SRC_VOICE_RECOGNITION, null,
+            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            label = if (accessibilityArmed) "ميكروفون (Cube Helper)" else "ميكروفون معزّز",
+            micOnly = true
+        ),
+        // 4) Plain microphone with AGC (speakerphone-friendly acoustic path).
+        CaptureCandidate(
+            CaptureKind.MIC, SRC_MIC, null,
+            usePcm = true, sampleRate = 16_000, enableAgc = true,
+            label = "ميكروفون معزّز", micOnly = true
+        ),
+        // 5) Last resort: MediaRecorder microphone (unverifiable in advance).
+        CaptureCandidate(
+            CaptureKind.MIC, SRC_MIC, null,
+            usePcm = false, sampleRate = 16_000, enableAgc = false,
+            label = "ميكروفون", micOnly = true
+        )
+    )
+
+    /**
+     * Whether a started candidate has proven it carries real audio.
+     * Dual-track candidates must prove their *primary* (downlink) track;
+     * everything else must prove some non-zero peak. Digital silence from
+     * the Android 10 telephony policy is exactly zero, while even a quiet
+     * acoustic microphone has a non-zero noise floor.
+     */
+    fun isAudible(candidate: CaptureCandidate, peakAmplitude: Int, primaryPeakAmplitude: Int): Boolean =
+        when (candidate.kind) {
+            CaptureKind.DUAL_DOWNLINK_MIC -> primaryPeakAmplitude > 0
+            else -> peakAmplitude > 0
+        }
+}

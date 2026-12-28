@@ -78,10 +78,12 @@ jobs:
           DIALER_STORE_PASSWORD: ${{ secrets.DIALER_STORE_PASSWORD }}
           DIALER_KEY_ALIAS: ${{ secrets.DIALER_KEY_ALIAS }}
           DIALER_KEY_PASSWORD: ${{ secrets.DIALER_KEY_PASSWORD }}
+          DIALER_KEYSTORE_B64: ${{ secrets.DIALER_KEYSTORE_B64 }}
         run: |
           test -n "$DIALER_STORE_PASSWORD" || { echo 'Missing DIALER_STORE_PASSWORD GitHub Secret'; exit 1; }
           test -n "$DIALER_KEY_ALIAS" || { echo 'Missing DIALER_KEY_ALIAS GitHub Secret'; exit 1; }
           test -n "$DIALER_KEY_PASSWORD" || { echo 'Missing DIALER_KEY_PASSWORD GitHub Secret'; exit 1; }
+          test -n "$DIALER_KEYSTORE_B64" || { echo 'Missing DIALER_KEYSTORE_B64 GitHub Secret'; exit 1; }
           ./gradlew verifyReleaseSigning --no-daemon
           ./gradlew assembleRelease --no-daemon
 

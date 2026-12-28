@@ -52,7 +52,7 @@ import androidx.core.content.FileProvider
 import java.util.concurrent.Executors
 
 /**
- * Redesigned «متصل» dialer shell: One UI × Material 3 Expressive spirit
+ * Redesigned «نداء» dialer shell: One UI × Material 3 Expressive spirit
  * with bundled Cairo (Arabic) + Plus Jakarta Sans (numerals), semantic
  * light/dark surfaces, edge-to-edge WindowInsets, tinted pill bottom nav,
  * sticky ListView adapters, debounced background lookups, and a floating
@@ -96,6 +96,8 @@ class MainActivity : Activity() {
     private lateinit var blockedNumbersButton: Button
     private lateinit var themeButton: Button
     private lateinit var autoRecordSwitch: Switch
+    private lateinit var cubeHelperSwitch: Switch
+    private lateinit var autoSpeakerSwitch: Switch
     private lateinit var lockRecordingsSwitch: Switch
     private lateinit var recorderHelperButton: Button
     private lateinit var recordingFolderButton: Button
@@ -229,6 +231,12 @@ class MainActivity : Activity() {
         if (::autoRecordSwitch.isInitialized) {
             autoRecordSwitch.isChecked =
                 prefs.autoRecordCalls && CallRecorder.hasPermission(this)
+        }
+        if (::cubeHelperSwitch.isInitialized) {
+            cubeHelperSwitch.isChecked = prefs.cubeHelperModeEnabled
+        }
+        if (::autoSpeakerSwitch.isInitialized) {
+            autoSpeakerSwitch.isChecked = prefs.autoSpeakerOnRecord
         }
         if (::lockRecordingsSwitch.isInitialized) {
             lockRecordingsSwitch.isChecked = prefs.lockRecordings
@@ -1257,8 +1265,43 @@ class MainActivity : Activity() {
             }
         }
         recorderCard.addView(autoRecordSwitch)
+        cubeHelperSwitch = Switch(this).apply {
+            text = "وضع Cube Helper (تحسين التسجيل عبر مساعد الوصول)"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            minimumHeight = dp(52)
+            isChecked = prefs.cubeHelperModeEnabled
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+                prefs.cubeHelperModeEnabled = checked
+                refreshRecorderHelperButton()
+                showFeedback(
+                    if (checked) "تم تفعيل وضع Cube Helper — فعّل «مساعد التسجيل» من إعدادات إمكانية الوصول بالأسفل."
+                    else "تم إيقاف وضع Cube Helper."
+                )
+            }
+        }
+        recorderCard.addView(cubeHelperSwitch)
+        autoSpeakerSwitch = Switch(this).apply {
+            text = "تشغيل المكبر تلقائيًا عند بدء التسجيل بالميكروفون"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            minimumHeight = dp(52)
+            isChecked = prefs.autoSpeakerOnRecord
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+                prefs.autoSpeakerOnRecord = checked
+                showFeedback(
+                    if (checked) "سيُشغَّل المكبر عند بدء أي تسجيل ميكروفون (قد يسمعك من حولك)."
+                    else "تم إيقاف التشغيل التلقائي للمكبر."
+                )
+            }
+        }
+        recorderCard.addView(autoSpeakerSwitch)
         recorderCard.addView(bodyText(
-            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. إذا كان الصوت صامتًا سيظهر تنبيه صريح؛ اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
+            "التسجيل محلي داخل مجلد التطبيق الخاص افتراضيًا وبمؤشر ظاهر. على Android 10 يُمنع تسجيل الخط المباشر رقميًا على التطبيقات العادية، فالتطبيق يجرّب المصادر بالترتيب ويتحقق من وجود صوت فعلي ثم يرجع للميكروفون عند الصمت — مع وسم صريح «ميكروفون فقط» وتنبيه عند الصمت التام، ولا يدّعي تسجيل الطرفين إلا إذا ثبت صوت الخط فعليًا. وضع Cube Helper يحتاج تفعيل «مساعد التسجيل» في إعدادات إمكانية الوصول ولا يقرأ محتوى الشاشة أبدًا. اختبر الملف بعد الحفظ وبموافقة جميع الأطراف."
         ).apply {
             textSize = 12.5f
             setTextColor(color(R.color.on_surface_variant))
@@ -1377,7 +1420,7 @@ class MainActivity : Activity() {
         )
         copyDiagnosticsButton = actionButton("نسخ تقرير التشخيص", subtle = true) {
             val clipboard = getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText("تشخيص متصل", diagnosticsText.text))
+            clipboard?.setPrimaryClip(ClipData.newPlainText("تشخيص نداء", diagnosticsText.text))
             showFeedback("تم نسخ تقرير التشخيص.")
         }.apply { visibility = View.GONE }
         diagCard.addView(copyDiagnosticsButton)
@@ -1385,7 +1428,7 @@ class MainActivity : Activity() {
             val text = diagnostics()
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "تقرير تشخيص متصل")
+                putExtra(Intent.EXTRA_SUBJECT, "تقرير تشخيص نداء")
                 putExtra(Intent.EXTRA_TEXT, text)
             }
             runCatching { startActivity(Intent.createChooser(intent, "مشاركة التشخيص")) }
@@ -1397,9 +1440,9 @@ class MainActivity : Activity() {
         // About card
         val versionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "0.9.0"
+        }.getOrNull() ?: "—"
         val aboutCard = elevatedCard()
-        aboutCard.addView(sectionHeader("عن «متصل» • v$versionName", R.drawable.ic_info, R.color.accent, R.color.accent_container))
+        aboutCard.addView(sectionHeader("عن «نداء» • v$versionName", R.drawable.ic_info, R.color.accent, R.color.accent_container))
         aboutCard.addView(bodyText(
             "تطبيق اتصال خفيف مصمم خصيصًا لـ Realme 3 (Android 10). لا يستخدم الإنترنت ولا يرفع أي بيانات؛ جهات الاتصال وسجل المكالمات للقراءة فقط من الجهاز."
         ).apply {
@@ -1413,13 +1456,14 @@ class MainActivity : Activity() {
 
     private fun refreshRecorderHelperButton() {
         val enabled = RecorderAccessibilityService.isEnabled(this)
-        recorderHelperButton.text = if (enabled) {
-            "مساعد التسجيل (اختياري): مفعّل"
-        } else {
-            "مساعد التسجيل (اختياري): غير مفعّل"
+        val armed = RecorderAccessibilityService.isArmed(this)
+        recorderHelperButton.text = when {
+            armed -> "مساعد التسجيل: مفعّل ووضع Cube Helper جاهز"
+            enabled -> "مساعد التسجيل: الخدمة مفعّلة لكن وضع Cube Helper مطفي من الأعلى"
+            else -> "مساعد التسجيل (اختياري): غير مفعّل"
         }
         recorderHelperButton.setTextColor(
-            color(if (enabled) R.color.call_green else R.color.on_surface)
+            color(if (armed) R.color.call_green else R.color.on_surface)
         )
     }
 
@@ -1505,7 +1549,11 @@ class MainActivity : Activity() {
             val number = CallRecorder.extractNumberFromFileName(rec.name)
 
             val titleView = TextView(this).apply {
-                text = number ?: rec.name
+                text = when {
+                    number == null -> rec.name
+                    number.startsWith("xxxx") -> "••••${number.drop(4)}"
+                    else -> number
+                }
                 textSize = 15f
                 typeface = if (number != null) UiKit.numeric(this@MainActivity, bold = true)
                 else UiKit.arabic(this@MainActivity, bold = true)
@@ -2086,7 +2134,7 @@ class MainActivity : Activity() {
             recentsList.visibility = View.GONE
             recentsEmptyBox.visibility = View.VISIBLE
             recentsEmptyTitle.text = "مطلوب تعيين التطبيق كافتراضي"
-            recentsEmptyBody.text = "عيّن «متصل» كتطبيق الاتصال الافتراضي عشان سجل المكالمات يظهر هنا."
+            recentsEmptyBody.text = "عيّن «نداء» كتطبيق الاتصال الافتراضي عشان سجل المكالمات يظهر هنا."
             recentsEmptyAction.text = "تعيين كافتراضي"
             recentsEmptyAction.visibility = View.VISIBLE
             recentsEmptyAction.setOnClickListener { requestDefaultDialer() }
@@ -2796,7 +2844,7 @@ class MainActivity : Activity() {
         val targetBlocked = !contactDetailIsBlocked
         bgExecutor.execute {
             if (!BlockedNumbersHelper.canBlock(this)) {
-                runOnUiThread { showFeedback("عيّن «متصل» كافتراضي لتفعيل حظر الأرقام.") }
+                runOnUiThread { showFeedback("عيّن «نداء» كافتراضي لتفعيل حظر الأرقام.") }
                 return@execute
             }
             val ok = if (targetBlocked) {
@@ -2844,7 +2892,7 @@ class MainActivity : Activity() {
         val stroke = if (fullScreenOff) color(R.color.warning_amber) else color(R.color.accent)
         setupCard.background = UiKit.rounded(this, color(R.color.surface_elevated), 22f, stroke, 1.5f)
         setupText.text = buildString {
-            if (!isDefault) append("«متصل» ليس تطبيق الاتصال الافتراضي بعد. ")
+            if (!isDefault) append("«نداء» ليس تطبيق الاتصال الافتراضي بعد. ")
             if (missing.isNotEmpty()) append("صلاحيات الاتصال غير مكتملة. ")
             if (notificationsOff) append("إشعارات التطبيق مقفولة. ")
             if (fullScreenOff) {
@@ -2906,7 +2954,7 @@ class MainActivity : Activity() {
 
     private fun requestDefaultDialer() {
         if (TelecomHelper.isDefaultDialer(this)) {
-            showFeedback("«متصل» هو تطبيق الاتصال الافتراضي بالفعل.")
+            showFeedback("«نداء» هو تطبيق الاتصال الافتراضي بالفعل.")
             refreshSetup()
             return
         }
@@ -2941,7 +2989,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
-        showFeedback("افتح الإعدادات > التطبيقات الافتراضية واختر «متصل».")
+        showFeedback("افتح الإعدادات > التطبيقات الافتراضية واختر «نداء».")
     }
 
     @Deprecated("Legacy result API is used deliberately with framework Activities")
@@ -3006,7 +3054,7 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_ROLE || requestCode == REQUEST_ROLE_FALLBACK) {
             showFeedback(
                 if (TelecomHelper.isDefaultDialer(this)) {
-                    "تم تعيين «متصل» كتطبيق اتصال افتراضي."
+                    "تم تعيين «نداء» كتطبيق اتصال افتراضي."
                 } else {
                     "لم يُعيَّن التطبيق كافتراضي بعد (${if (resultCode == RESULT_OK) "RESULT_OK" else "RESULT_CANCELED"})."
                 }

@@ -65,6 +65,15 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_CUBE_HELPER_MODE, false)
         set(value) { prefs.edit().putBoolean(KEY_CUBE_HELPER_MODE, value).apply() }
 
+    /**
+     * When recording falls back to the microphone, automatically switch the
+     * call to speakerphone so the other party is picked up acoustically.
+     * Off by default: it changes the call audio route and can be overheard.
+     */
+    var autoSpeakerOnRecord: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SPEAKER_ON_RECORD, false)
+        set(value) { prefs.edit().putBoolean(KEY_AUTO_SPEAKER_ON_RECORD, value).apply() }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -72,7 +81,10 @@ class DialPrefs(context: Context) {
         KEY_ANNOUNCE_CALLER_MODE to announceCallerMode.toString(),
         KEY_ACCENT_THEME to accentTheme.toString(),
         KEY_QUIET_INCOMING to quietIncomingMode.toString(),
-        KEY_SWIPE_RIGHT_ANSWER to swipeRightToAnswer.toString()
+        KEY_SWIPE_RIGHT_ANSWER to swipeRightToAnswer.toString(),
+        KEY_AUTO_RECORD to autoRecordCalls.toString(),
+        KEY_CUBE_HELPER_MODE to cubeHelperModeEnabled.toString(),
+        KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -94,6 +106,15 @@ class DialPrefs(context: Context) {
         }
         values[KEY_SWIPE_RIGHT_ANSWER]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_SWIPE_RIGHT_ANSWER, it)
+        }
+        values[KEY_AUTO_RECORD]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_AUTO_RECORD, it)
+        }
+        values[KEY_CUBE_HELPER_MODE]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_CUBE_HELPER_MODE, it)
+        }
+        values[KEY_AUTO_SPEAKER_ON_RECORD]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_AUTO_SPEAKER_ON_RECORD, it)
         }
         editor.apply()
     }
@@ -119,5 +140,6 @@ class DialPrefs(context: Context) {
         private const val KEY_QUIET_INCOMING = "quiet_incoming_mode"
         private const val KEY_SWIPE_RIGHT_ANSWER = "swipe_right_to_answer"
         private const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
+        private const val KEY_AUTO_SPEAKER_ON_RECORD = "auto_speaker_on_record"
     }
 }

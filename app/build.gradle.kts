@@ -20,18 +20,18 @@ android {
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 15
-        versionName = "0.9.0"
+        versionCode = 16
+        versionName = "1.1.0"
     }
 
     // Dedicated signing key, rotated once after the first key and its
     // passwords were found in repository history (Pachat seq 492-501:
     // Ahmed retired the old key; one uninstall/reinstall follows).
-    // The keystore stays in this private repo so CI builds install
-    // over previous builds, but its passwords are never tracked:
-    // CI reads them from GitHub Secrets via the environment, local
-    // builds from the git-ignored local.properties. Move the keystore
-    // itself into Secrets before sharing/publishing or adding anyone.
+    // The keystore itself lives in the DIALER_KEYSTORE_B64 GitHub Secret
+    // (CI) so CI builds install over previous builds; its passwords are
+    // likewise never tracked. Local builds may keep a git-ignored
+    // signing/dialer.keystore.b64 file or set the same environment
+    // variable. Never commit keystore material again.
     // Signing is optional at configuration time: pull-request builds
     // run with no Secrets and contents:read (Instinct, seq 519), so
     // they compile and test unsigned/debug-signed. Push builds get
@@ -61,6 +61,24 @@ android {
         }
     }
 
+    // Keystore bytes: DIALER_KEYSTORE_B64 environment variable first
+    // (GitHub Secret in CI), then the legacy git-ignored in-repo file.
+    val signingKeystoreBytes: () -> ByteArray = {
+        val fromEnv = System.getenv("DIALER_KEYSTORE_B64")?.takeIf { it.isNotBlank() }
+        if (fromEnv != null) {
+            Base64.getMimeDecoder().decode(fromEnv)
+        } else {
+            val encoded = rootProject.file("signing/dialer.keystore.b64")
+            if (!encoded.isFile) {
+                throw GradleException(
+                    "Signing keystore material is missing: set DIALER_KEYSTORE_B64 " +
+                        "or provide signing/dialer.keystore.b64"
+                )
+            }
+            Base64.getMimeDecoder().decode(encoded.readText())
+        }
+    }
+
     signingConfigs {
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
@@ -70,13 +88,10 @@ android {
         }
         if (signingSecrets != null) {
             create("stable") {
-                val encoded = rootProject.file("signing/dialer.keystore.b64")
                 val decoded = layout.buildDirectory
                     .file("signing/dialer.keystore").get().asFile
                 decoded.parentFile.mkdirs()
-                decoded.writeBytes(
-                    Base64.getMimeDecoder().decode(encoded.readText())
-                )
+                decoded.writeBytes(signingKeystoreBytes())
                 storeFile = decoded
                 storePassword = signingSecrets.first
                 keyAlias = signingSecrets.second
@@ -111,12 +126,10 @@ android {
                     "Release signing is not configured: set DIALER_STORE_PASSWORD, " +
                         "DIALER_KEY_ALIAS, and DIALER_KEY_PASSWORD"
                 )
-            val encoded = rootProject.file("signing/dialer.keystore.b64")
-            if (!encoded.isFile) {
-                throw GradleException("Signing keystore file is missing: ${encoded.path}")
-            }
             val keystoreBytes = try {
-                Base64.getMimeDecoder().decode(encoded.readText())
+                signingKeystoreBytes()
+            } catch (e: GradleException) {
+                throw e
             } catch (e: IllegalArgumentException) {
                 throw GradleException("Signing keystore is not valid base64", e)
             }
@@ -146,6 +159,12 @@ android {
             logger.lifecycle("Release signing preflight passed for alias '${secrets.second}'")
         }
     }
+    // An unsigned release APK cannot be installed; never let
+    // assembleRelease silently produce one without signing secrets.
+    tasks.matching { it.name == "assembleRelease" }.configureEach {
+        dependsOn("verifyReleaseSigning")
+    }
+
     // This is a sideloaded Android 10 / Realme UI 1 build, not a Play Store
     // upload. Keep targetSdk 29 intentional without failing release lint on
     // Play-policy-only expiry guidance.

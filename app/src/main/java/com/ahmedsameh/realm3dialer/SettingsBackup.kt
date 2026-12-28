@@ -7,7 +7,10 @@ package com.ahmedsameh.realm3dialer
  */
 object SettingsBackup {
 
-    private const val HEADER = "MUTASIL_BACKUP_V1"
+    private const val HEADER = "NIDAA_BACKUP_V1"
+
+    /** Backups written by older builds under the previous app name. */
+    private const val LEGACY_HEADER = "MUTASIL_BACKUP_V1"
 
     fun serialize(values: Map<String, String>): String = buildString {
         append(HEADER).append('\n')
@@ -18,7 +21,7 @@ object SettingsBackup {
 
     fun parse(content: String): Map<String, String>? {
         val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isEmpty() || lines.first() != HEADER) return null
+        if (lines.isEmpty() || lines.first() !in setOf(HEADER, LEGACY_HEADER)) return null
         val map = mutableMapOf<String, String>()
         lines.drop(1).forEach { line ->
             val idx = line.indexOf('=')

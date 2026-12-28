@@ -3,5 +3,5 @@
     <string name="app_name">نداء</string>
     <string name="incall_service_label">خدمة مكالمات نداء</string>
     <string name="recorder_helper_label">مساعد تسجيل نداء (App Connector)</string>
-    <string name="recorder_helper_description">بديل خفيف بأسلوب Cube ACR Helper لتعزيز توافق التسجيل على Android 10 / Realme UI 1.0 ورصد بداية/نهاية المكالمات وتطبيقات الاتصال الاختيارية (واتساب/تيليجرام/فايبر). لا يقرأ نصوص الشاشة أو كلمات السر أو الرسائل، ويعمل محليًا بدون إنترنت.</string>
+    <string name="recorder_helper_description">مساعد تسجيل نداء بأسلوب Cube ACR Helper: عند تفعيل وضع Cube Helper داخل التطبيق يمنح Android 10 عملية التطبيق أولوية خدمة وصول لالتقاط الميكروفون أثناء المكالمة بمصدر VOICE_RECOGNITION، ويرصد نوافذ تطبيقات الاتصال (واتساب/تيليجرام/فايبر). لا يفتح تسجيل الخط الرقمي (VOICE_CALL يظل محظورًا على التطبيقات العادية في Android 10)، ولا يقرأ نصوص الشاشة أو الرسائل أو كلمات السر أبدًا، ويعمل محليًا بدون إنترنت.</string>
 </resources>

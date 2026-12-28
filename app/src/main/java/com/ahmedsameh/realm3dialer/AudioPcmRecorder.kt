@@ -37,7 +37,6 @@ class AudioPcmRecorder(
     private val targetDescriptor: ParcelFileDescriptor?
 ) {
     private val running = AtomicBoolean(false)
-    private val paused = AtomicBoolean(false)
     private var primaryRecord: AudioRecord? = null
     private var secondaryRecord: AudioRecord? = null
     private var workerThread: Thread? = null
@@ -64,7 +63,13 @@ class AudioPcmRecorder(
         val rec2 = secondarySource?.let { src ->
             createAudioRecord(src, sampleRate, channelConfig, encoding, bufferBytes)
         }
-        // If dual-track was requested and secondary failed, still keep primary gracefully.
+        if (secondarySource != null && rec2 == null) {
+            // Dual-track was requested but the secondary track did not open:
+            // fail the attempt so the caller falls back honestly instead of
+            // silently recording only the primary track.
+            runCatching { rec1.release() }
+            return false
+        }
         primaryRecord = rec1
         secondaryRecord = rec2
 
@@ -87,7 +92,6 @@ class AudioPcmRecorder(
         }
 
         running.set(true)
-        paused.set(false)
         peakAmplitude = 0
         primaryPeakAmplitude = 0
         liveLevel = 0f
@@ -120,11 +124,6 @@ class AudioPcmRecorder(
                         ) break
                         continue
                     }
-                    if (paused.get()) {
-                        liveLevel = 0f
-                        continue
-                    }
-
                     // Measure frame peak / RMS before boosting
                     var sumSq = 0.0
                     var framePeak = 0
@@ -201,10 +200,6 @@ class AudioPcmRecorder(
         return true
     }
 
-    fun setPaused(isPaused: Boolean) {
-        paused.set(isPaused)
-    }
-
     fun stop(): Boolean {
         running.set(false)
         runCatching { primaryRecord?.stop() }
@@ -269,44 +264,6 @@ class AudioPcmRecorder(
             }
         }
 
-        /** Quick non-destructive probe: checks if an AudioRecord source opens and returns audio. */
-        @SuppressLint("MissingPermission")
-        fun probeSource(source: Int, sampleRate: Int, durationMs: Long = 350L): ProbeResult {
-            val channelConfig = AudioFormat.CHANNEL_IN_MONO
-            val encoding = AudioFormat.ENCODING_PCM_16BIT
-            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
-            if (minBuf <= 0) return ProbeResult(opened = false, peak = 0, rms = 0)
-            val bufferBytes = (minBuf * 2).coerceAtLeast(sampleRate / 5 * 2)
-            val rec = createAudioRecord(source, sampleRate, channelConfig, encoding, bufferBytes)
-                ?: return ProbeResult(opened = false, peak = 0, rms = 0)
-            val buf = ShortArray(bufferBytes / 2)
-            var peak = 0
-            var totalSamples = 0L
-            var sumSq = 0.0
-            val deadline = System.currentTimeMillis() + durationMs
-            try {
-                while (System.currentTimeMillis() < deadline) {
-                    val read = rec.read(buf, 0, buf.size)
-                    if (read > 0) {
-                        for (i in 0 until read) {
-                            val v = buf[i].toInt()
-                            val a = abs(v)
-                            if (a > peak) peak = a
-                            sumSq += v.toDouble() * v.toDouble()
-                        }
-                        totalSamples += read
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                runCatching { rec.stop() }
-                runCatching { rec.release() }
-            }
-            val rms = if (totalSamples > 0L) sqrt(sumSq / totalSamples).toInt() else 0
-            return ProbeResult(opened = true, peak = peak, rms = rms)
-        }
-
-        data class ProbeResult(val opened: Boolean, val peak: Int, val rms: Int)
 
         private fun buildWavHeader(
             dataSize: Long,
