@@ -108,6 +108,14 @@ class MainActivity : Activity() {
     private lateinit var lockRecordingsSwitch: Switch
     private lateinit var clipboardSuggestionSwitch: Switch
     private lateinit var dialStyleButton: Button
+    private lateinit var dialSoundsSwitch: Switch
+
+    // Shared synthesized keypad sounds (both dialpad styles). Created on
+    // first use, released in onDestroy.
+    private var dialSoundPlayerRef: DialSoundPlayer? = null
+    private fun dialSoundPlayer(): DialSoundPlayer =
+        dialSoundPlayerRef ?: DialSoundPlayer(this) { prefs.dialSoundsEnabled }
+            .also { dialSoundPlayerRef = it }
     private lateinit var classicKeypadView: LinearLayout
     private lateinit var rotaryDialContainer: LinearLayout
     private lateinit var recorderHelperButton: Button
@@ -272,6 +280,9 @@ class MainActivity : Activity() {
         if (::clipboardSuggestionSwitch.isInitialized) {
             clipboardSuggestionSwitch.isChecked = prefs.clipboardSuggestionEnabled
         }
+        if (::dialSoundsSwitch.isInitialized) {
+            dialSoundsSwitch.isChecked = prefs.dialSoundsEnabled
+        }
         suppressSwitchCallbacks = false
         if (::announceCallerButton.isInitialized) {
             announceCallerButton.text = "نطق اسم المتصل: ${MainDialogs.announceModeLabel(prefs.announceCallerMode)}"
@@ -312,6 +323,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         getSystemService(ClipboardManager::class.java)
             ?.removePrimaryClipChangedListener(clipboardListener)
+        dialSoundPlayerRef?.release()
+        dialSoundPlayerRef = null
         stopPlayback()
         dialpadLookupRunnable?.let { uiHandler.removeCallbacks(it) }
         snackbarHideRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -762,6 +775,25 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64))
         )
 
+        // Fixed-height suggestions zone (v1.7.0): the clipboard pill, the
+        // T9 match pill and the add-to-contacts pill all live inside this
+        // permanently reserved 112dp strip. Showing/hiding any of them
+        // therefore never changes the weighted keypad area below, so the
+        // rotary disc keeps exactly the same size in every state (empty
+        // field, short/long number, pills visible or not). At most two
+        // pills are visible at once: clipboard alone on an empty field,
+        // or match + save-contact together (56dp each incl. margins).
+        val pillsZone = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        column.addView(
+            pillsZone,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(DialpadFit.SUGGESTIONS_ZONE_DP.toInt())
+            )
+        )
+
         // Clipboard phone suggestion pill (tap to paste; never auto-pastes)
         clipboardPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -821,7 +853,7 @@ class MainActivity : Activity() {
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
         )
-        column.addView(
+        pillsZone.addView(
             clipboardPill,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -855,13 +887,15 @@ class MainActivity : Activity() {
             textSize = 13.5f
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.accent))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         dialpadMatchPill.addView(dialpadMatchText)
-        column.addView(
+        pillsZone.addView(
             dialpadMatchPill,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(48)
             ).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(2)
@@ -909,7 +943,7 @@ class MainActivity : Activity() {
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.accent))
         })
-        column.addView(
+        pillsZone.addView(
             dialpadSaveContactPill,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1026,11 +1060,13 @@ class MainActivity : Activity() {
                     }
                     setOnClickListener {
                         UiKit.tapHaptic(it)
+                        dialSoundPlayer().playKeyTone(digit.firstOrNull() ?: '0')
                         appendDigit(digit)
                     }
                     setOnLongClickListener {
                         if (digit == "0") {
                             UiKit.tapHaptic(it)
+                            dialSoundPlayer().playKeyTone('+')
                             appendDigit("+")
                             true
                         } else {
@@ -1097,7 +1133,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         rotaryDialContainer.addView(
-            RotaryDialPadView(this) { digit -> appendDigit(digit) },
+            RotaryDialPadView(
+                this,
+                onDigit = { digit -> appendDigit(digit) },
+                soundPlayer = dialSoundPlayer()
+            ),
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -1130,6 +1170,7 @@ class MainActivity : Activity() {
                 UiMotion.pressFeedback(this)
                 setOnClickListener {
                     UiKit.tapHaptic(it)
+                    dialSoundPlayer().playKeyTone(symbol.firstOrNull() ?: '0')
                     appendDigit(symbol)
                 }
             }
@@ -1240,6 +1281,10 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(12) }
         )
 
+        // Deliberately NOT added to the column flow (v1.7.0): feedback is
+        // shown by the floating snackbar overlay, so toggling this view
+        // can never steal height from the weighted keypad area or resize
+        // the rotary disc. The view still receives showFeedback text.
         messageStatus = TextView(this).apply {
             textSize = 12.5f
             typeface = UiKit.arabic(this@MainActivity, bold = false)
@@ -1248,7 +1293,6 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), 0)
             visibility = View.GONE
         }
-        column.addView(messageStatus)
 
         return column
     }
@@ -1577,6 +1621,30 @@ class MainActivity : Activity() {
             )
         }
         dialpadCard.addView(dialStyleButton)
+        dialSoundsSwitch = Switch(this).apply {
+            text = "أصوات لوحة الاتصال"
+            textSize = 15f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface))
+            minimumHeight = dp(52)
+            isChecked = prefs.dialSoundsEnabled
+            setOnCheckedChangeListener { _, checked ->
+                if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+                prefs.dialSoundsEnabled = checked
+                showFeedback(
+                    if (checked) "أصوات لوحة الاتصال تعمل (وتحترم الوضع الصامت)."
+                    else "تم إيقاف أصوات لوحة الاتصال."
+                )
+            }
+        }
+        dialpadCard.addView(dialSoundsSwitch)
+        dialpadCard.addView(bodyText(
+            "أصوات مُصنّعة برمجيًا: نقرات حركة القرص أثناء السحب والرجوع، ونغمة لكل رقم يُقبَل. تعمل في الشكلين الكلاسيكي والدوّار، وتتوقف تلقائيًا في الوضع الصامت/الاهتزاز."
+        ).apply {
+            textSize = 12.5f
+            setTextColor(color(R.color.on_surface_variant))
+            setPadding(0, dp(2), 0, 0)
+        })
         dialpadCard.addView(bodyText(
             "عند فتح لوحة الاتصال وكانت الحافظة تحتوي رقم هاتف، يظهر اقتراح للصقه بضغطة واحدة. لا يُلصق شيء تلقائيًا أبدًا، ولا يُحفظ محتوى الحافظة أو يُسجَّل؛ القراءة تتم فقط أثناء فتح اللوحة والتطبيق في المقدمة."
         ).apply {

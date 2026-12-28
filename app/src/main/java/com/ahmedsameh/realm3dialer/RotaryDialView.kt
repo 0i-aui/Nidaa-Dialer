@@ -11,8 +11,6 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -21,6 +19,7 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.absoluteValue
 import kotlin.math.cos
@@ -128,9 +127,61 @@ object DialpadFit {
     /** Height of the * / # / + row under the disc, margins included. */
     const val EXTRA_ROW_DP = 62.0
 
+    /**
+     * Fixed height permanently reserved for the suggestion pills (T9 match,
+     * add-to-contacts and clipboard paste). The pills live in a strip of
+     * exactly this height inside the dialpad column, so showing or hiding
+     * any of them never changes the weighted keypad area and therefore
+     * never changes the disc size. At most two pills show at once: the
+     * clipboard pill (empty field), or match + save-contact together
+     * (2dp top + 48dp + 4/6dp bottom each = 56dp per pill).
+     */
+    const val SUGGESTIONS_ZONE_DP = 112.0
+
+    /** Horizontal panel padding (18dp each side in MainActivity). */
+    const val PANEL_HORIZONTAL_PADDING_DP = 36.0
+
+    /** Plate padding between the disc edge and its drawn radius. */
+    const val PLATE_PAD_DP = 6.0
+
+    /** Orbit radius as a fraction of the plate radius. */
+    const val ORBIT_FRACTION = 0.74
+
+    /**
+     * Hole diameter as a fraction of the neighbouring-hole centre spacing.
+     * Below 1.0 by construction, so adjacent holes always keep a visible
+     * gap at every permitted disc size, including the minimum.
+     */
+    const val HOLE_DIAMETER_FRACTION_OF_SPACING = 0.80
+
+    /**
+     * Touch grab radius as a multiple of the visual hole radius. The grab
+     * area is deliberately wider than the painted hole (the nearest-angle
+     * lookup disambiguates neighbours), which keeps small discs usable
+     * without oversized overlapping hole views.
+     */
+    const val TOUCH_HIT_FACTOR = 1.6
+
     fun discSizeDp(availableWidthDp: Double, availableHeightDp: Double): Double {
         val byHeight = availableHeightDp - EXTRA_ROW_DP
         return minOf(availableWidthDp, byHeight).coerceIn(MIN_DISC_DP, MAX_DISC_DP)
+    }
+
+    /**
+     * Stable disc size for a given screen: derived only from the screen
+     * width/height, the panel padding and the fixed chrome budget.
+     * [fixedChromeDp] must always include [SUGGESTIONS_ZONE_DP] (the
+     * reserved suggestions strip), so the result is identical for every
+     * transient state (empty field, short/long number, match pill,
+     * save-contact pill or clipboard suggestion showing or not).
+     */
+    fun stableDiscSizeDp(
+        screenWidthDp: Double,
+        screenHeightDp: Double,
+        fixedChromeDp: Double
+    ): Double {
+        val keysHeightDp = remainingForKeysDp(screenHeightDp, fixedChromeDp)
+        return discSizeDp(screenWidthDp - PANEL_HORIZONTAL_PADDING_DP, keysHeightDp)
     }
 
     /** Vertical space the rotary block needs for a given disc size. */
@@ -142,6 +193,24 @@ object DialpadFit {
 
     fun fitsWithoutScroll(neededHeightDp: Double, availableHeightDp: Double): Boolean =
         neededHeightDp <= availableHeightDp
+
+    /** Orbit radius (hole centres) for a disc diameter, in dp. */
+    fun orbitRadiusDp(discSizeDp: Double): Double =
+        ((discSizeDp / 2.0) - PLATE_PAD_DP).coerceAtLeast(0.0) * ORBIT_FRACTION
+
+    /** Centre-to-centre spacing of neighbouring holes, in dp. */
+    fun adjacentHoleSpacingDp(discSizeDp: Double): Double {
+        val halfStepRad = Math.toRadians(abs(RotaryDialGeometry.STEP_DEG) / 2.0)
+        return 2.0 * orbitRadiusDp(discSizeDp) * sin(halfStepRad)
+    }
+
+    /** Painted hole diameter, in dp: always below the centre spacing. */
+    fun holeDiameterDp(discSizeDp: Double): Double =
+        adjacentHoleSpacingDp(discSizeDp) * HOLE_DIAMETER_FRACTION_OF_SPACING
+
+    /** Visible metal gap between neighbouring holes, in dp (always > 0). */
+    fun holeGapDp(discSizeDp: Double): Double =
+        adjacentHoleSpacingDp(discSizeDp) - holeDiameterDp(discSizeDp)
 }
 
 /** Fixed plate: silver disc, finger stop and teal center. Never rotates. */
@@ -256,7 +325,8 @@ class RotaryHolesView(context: Context) : View(context) {
         val radius = (minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)
         if (radius <= 0.0) return
         val orbit = radius * 0.74
-        val holeRadius = (radius * 0.185).toFloat()
+        val spacingPx = 2.0 * orbit * sin(Math.toRadians(abs(RotaryDialGeometry.STEP_DEG) / 2.0))
+        val holeRadius = (spacingPx * DialpadFit.HOLE_DIAMETER_FRACTION_OF_SPACING / 2.0).toFloat()
         for (digit in RotaryDialGeometry.DIGITS) {
             val (x, y) = RotaryDialGeometry.position(cx, cy, orbit, digit)
             canvas.drawCircle(x.toFloat(), y.toFloat(), holeRadius, holePaint)
@@ -276,13 +346,13 @@ class RotaryHolesView(context: Context) : View(context) {
  */
 class RotaryDialPadView(
     context: Context,
-    private val onDigit: (String) -> Unit
+    private val onDigit: (String) -> Unit,
+    private val soundPlayer: DialSoundPlayer
 ) : FrameLayout(context) {
 
     private val digitViews = LinkedHashMap<Char, TextView>()
     private val rotor = FrameLayout(context)
     private var returnAnimator: ValueAnimator? = null
-    private var toneGenerator: ToneGenerator? = null
 
     private var dragDigit: Char? = null
     private var dragRotationDeg = 0.0
@@ -332,11 +402,13 @@ class RotaryDialPadView(
                 // tap never reaches this listener as a touch event.
                 setOnClickListener {
                     UiKit.tapHaptic(it)
+                    soundPlayer.playKeyTone(digit)
                     onDigit(digit.toString())
                 }
                 if (digit == '0') {
                     setOnLongClickListener {
                         UiKit.tapHaptic(it)
+                        soundPlayer.playKeyTone('+')
                         onDigit("+")
                         true
                     }
@@ -355,10 +427,20 @@ class RotaryDialPadView(
         return ((minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)) * 0.74
     }
 
+    /**
+     * Visual hole size: a fixed fraction of the neighbouring-centre
+     * spacing, so holes keep a clear gap at every disc size. There is
+     * deliberately no 48dp floor here: forcing one at the minimum disc
+     * size made the hole views overlap each other. Grabbing stays easy
+     * because [digitAt] accepts a wider radius than the painted hole.
+     */
     private fun keySizePx(): Int {
         val pad = UiKit.dp(context, 6).toDouble()
         val radius = (minOf(width, height) / 2.0 - pad).coerceAtLeast(0.0)
-        return maxOf(UiKit.dp(context, 48), (radius * 0.37).toInt())
+        val orbit = radius * DialpadFit.ORBIT_FRACTION
+        val spacingPx = 2.0 * orbit * sin(Math.toRadians(abs(RotaryDialGeometry.STEP_DEG) / 2.0))
+        val diameterPx = spacingPx * DialpadFit.HOLE_DIAMETER_FRACTION_OF_SPACING
+        return diameterPx.toInt().coerceAtLeast(1)
     }
 
     private fun pointerAngleDeg(x: Float, y: Float): Double =
@@ -371,11 +453,11 @@ class RotaryDialPadView(
         val dist = hypot(dx, dy)
         val orbit = orbitRadiusPx()
         val halfKey = keySizePx() / 2.0
-        if (dist < orbit - halfKey * 1.15 || dist > orbit + halfKey * 1.15) return null
+        if (dist < orbit - halfKey * DialpadFit.TOUCH_HIT_FACTOR || dist > orbit + halfKey * DialpadFit.TOUCH_HIT_FACTOR) return null
         val digit = RotaryDialGeometry.digitForAngle(pointerAngleDeg(x, y)) ?: return null
         val (hx, hy) = RotaryDialGeometry.position(centerX(), centerY(), orbit, digit)
         val hit = hypot(x - hx, y - hy)
-        return if (hit <= halfKey * 1.15) digit else null
+        return if (hit <= halfKey * DialpadFit.TOUCH_HIT_FACTOR) digit else null
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -385,7 +467,7 @@ class RotaryDialPadView(
         dragDigit = digit
         dragRotationDeg = 0.0
         lastPointerAngleDeg = pointerAngleDeg(ev.x, ev.y)
-        lastTickBucket = -1
+        lastTickBucket = DialSoundLogic.clickBucket(0.0)
         // Claim the gesture before the digit button sees it, so the page
         // does not scroll and a plain tap cannot enter a digit by touch.
         parent?.requestDisallowInterceptTouchEvent(true)
@@ -404,9 +486,14 @@ class RotaryDialPadView(
                     digit, dragRotationDeg + delta
                 )
                 rotor.rotation = dragRotationDeg.toFloat()
-                val bucket = (dragRotationDeg / RotaryDialGeometry.STEP_DEG.absoluteValue).toInt()
+                // Ratchet sound: one click per crossed 15-degree step, with
+                // the finger, so longer pulls (9, 0) produce more clicks.
+                // The player throttles bursts; clicks never block touch.
+                val bucket = DialSoundLogic.clickBucket(dragRotationDeg)
                 if (bucket != lastTickBucket) {
+                    val crossed = abs(bucket - lastTickBucket)
                     lastTickBucket = bucket
+                    repeat(minOf(crossed, 3)) { soundPlayer.playClick() }
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
                 return true
@@ -433,23 +520,34 @@ class RotaryDialPadView(
         if (from <= 0.5) {
             rotor.rotation = 0f
             if (digit != null) {
-                playDialTone(digit)
+                soundPlayer.playKeyTone(digit)
                 onDigit(digit.toString())
             }
             return
         }
+        var lastReturnBucket = DialSoundLogic.clickBucket(from)
         val animator = ValueAnimator.ofFloat(from.toFloat(), 0f).apply {
             duration = RotaryDialGeometry.returnDurationMs(from)
             interpolator = DecelerateInterpolator(1.6f)
             addUpdateListener { anim ->
-                rotor.rotation = anim.animatedValue as Float
+                val current = anim.animatedValue as Float
+                rotor.rotation = current
+                // Return ratchet: clicks keep pace with the springing
+                // wheel until it is back at rest, then (below) the digit
+                // tone marks acceptance. A cancelled drag hears these
+                // same clicks but never the digit tone.
+                val bucket = DialSoundLogic.clickBucket(current.toDouble())
+                if (bucket != lastReturnBucket) {
+                    lastReturnBucket = bucket
+                    soundPlayer.playClick()
+                }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     rotor.rotation = 0f
                     returnAnimator = null
                     if (digit != null) {
-                        playDialTone(digit)
+                        soundPlayer.playKeyTone(digit)
                         onDigit(digit.toString())
                     }
                 }
@@ -464,38 +562,11 @@ class RotaryDialPadView(
         animator.start()
     }
 
-    private fun playDialTone(digit: Char) {
-        try {
-            val tone = when (digit) {
-                '1' -> ToneGenerator.TONE_DTMF_1
-                '2' -> ToneGenerator.TONE_DTMF_2
-                '3' -> ToneGenerator.TONE_DTMF_3
-                '4' -> ToneGenerator.TONE_DTMF_4
-                '5' -> ToneGenerator.TONE_DTMF_5
-                '6' -> ToneGenerator.TONE_DTMF_6
-                '7' -> ToneGenerator.TONE_DTMF_7
-                '8' -> ToneGenerator.TONE_DTMF_8
-                '9' -> ToneGenerator.TONE_DTMF_9
-                '0' -> ToneGenerator.TONE_DTMF_0
-                else -> return
-            }
-            val generator = toneGenerator ?: ToneGenerator(
-                AudioManager.STREAM_DTMF, 70
-            ).also { toneGenerator = it }
-            generator.startTone(tone, 130)
-        } catch (_: Exception) {
-            // Sound is garnish only; dialing must work without it.
-        }
-    }
-
     override fun onDetachedFromWindow() {
+        // The shared DialSoundPlayer is owned by MainActivity and released
+        // there on destroy; detaching this view only stops the animation.
         returnAnimator?.cancel()
         returnAnimator = null
-        try {
-            toneGenerator?.release()
-        } catch (_: Exception) {
-        }
-        toneGenerator = null
         super.onDetachedFromWindow()
     }
 
@@ -518,8 +589,12 @@ class RotaryDialPadView(
         val radius = (minOf(w, h) / 2.0 - pad).coerceAtLeast(0.0)
         val orbit = radius * 0.74
         val keySize = keySizePx()
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
         for ((digit, key) in digitViews) {
             val (x, y) = RotaryDialGeometry.position(cx, cy, orbit, digit)
+            // Digit glyph scales with the hole so numbers never overflow
+            // small discs (previously a fixed 23sp clipped/overlapped).
+            key.textSize = ((keySize.toFloat() / density) * 0.44f).coerceIn(9f, 30f)
             val half = keySize / 2
             key.layout(
                 (x - half).toInt(), (y - half).toInt(),

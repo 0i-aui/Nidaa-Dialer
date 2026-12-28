@@ -93,6 +93,16 @@ class DialPrefs(context: Context) {
         get() = dialStyle == DIAL_STYLE_ANALOG
         set(value) { dialStyle = if (value) DIAL_STYLE_ANALOG else DIAL_STYLE_CLASSIC }
 
+    /**
+     * Synthesized keypad sounds: rotary movement clicks and one DTMF tone
+     * per accepted key, in both dialpad styles. On by default; backups
+     * written before this key existed import as on. The player also stays
+     * completely silent whenever the system ringer mode is not normal.
+     */
+    var dialSoundsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIAL_SOUNDS, true)
+        set(value) { prefs.edit().putBoolean(KEY_DIAL_SOUNDS, value).apply() }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -105,7 +115,8 @@ class DialPrefs(context: Context) {
         KEY_CUBE_HELPER_MODE to cubeHelperModeEnabled.toString(),
         KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString(),
         KEY_CLIPBOARD_SUGGESTION to clipboardSuggestionEnabled.toString(),
-        KEY_DIAL_STYLE to dialStyle.toString()
+        KEY_DIAL_STYLE to dialStyle.toString(),
+        KEY_DIAL_SOUNDS to dialSoundsEnabled.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -143,6 +154,9 @@ class DialPrefs(context: Context) {
         values[KEY_DIAL_STYLE]?.toIntOrNull()?.takeIf { it in 0..1 }?.let {
             editor.putInt(KEY_DIAL_STYLE, it)
         }
+        values[KEY_DIAL_SOUNDS]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_DIAL_SOUNDS, it)
+        }
         editor.apply()
     }
 
@@ -173,5 +187,6 @@ class DialPrefs(context: Context) {
         private const val KEY_AUTO_SPEAKER_ON_RECORD = "auto_speaker_on_record"
         private const val KEY_CLIPBOARD_SUGGESTION = "clipboard_suggestion_enabled"
         private const val KEY_DIAL_STYLE = "dial_style"
+        private const val KEY_DIAL_SOUNDS = "dial_sounds_enabled"
     }
 }
