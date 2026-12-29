@@ -63,6 +63,9 @@ class DialerInCallService : InCallService() {
 
     override fun onCallRemoved(call: Call) {
         CallSession.onCallRemoved(call)
+        if (!CallSession.hasActiveCalls) {
+            demoteForeground()
+        }
         super.onCallRemoved(call)
     }
 

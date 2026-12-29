@@ -154,9 +154,12 @@ class InCallActivity : Activity() {
         super.onResume()
         CallSession.listener = sessionListener
         refresh()
+        timerHandler.removeCallbacks(timerRunnable)
+        timerHandler.post(timerRunnable)
     }
 
     override fun onPause() {
+        timerHandler.removeCallbacks(timerRunnable)
         if (CallSession.listener === sessionListener) {
             CallSession.listener = null
         }
@@ -898,7 +901,14 @@ class InCallActivity : Activity() {
             UiMotion.pressFeedback(this)
             setOnClickListener {
                 UiKit.tapHaptic(it)
+                endButton.isEnabled = false
+                endButtonLabel.text = "جارٍ الإنهاء…"
                 CallSession.rejectOrEnd()
+                if (!CallSession.hasActiveCalls && !isFinishing) {
+                    finish()
+                } else {
+                    endButton.isEnabled = true
+                }
             }
         }
         endButtonIcon = ImageView(this).apply {
@@ -1057,7 +1067,10 @@ class InCallActivity : Activity() {
     private fun refresh() {
         if (!::callerText.isInitialized) return
         val call = CallSession.currentCall
-        if (call == null) {
+        if (call == null ||
+            call.state == Call.STATE_DISCONNECTED ||
+            call.state == Call.STATE_DISCONNECTING
+        ) {
             if (!isFinishing) finish()
             return
         }

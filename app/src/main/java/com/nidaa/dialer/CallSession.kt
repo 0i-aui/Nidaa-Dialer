@@ -20,6 +20,7 @@ object CallSession {
     private val calls = mutableListOf<Call>()
     private val callbacks = mutableMapOf<Call, Call.Callback>()
     private val callIds = IdentityHashMap<Call, Int>()
+    private val endingCalls = java.util.Collections.newSetFromMap(IdentityHashMap<Call, Boolean>())
     private var nextCallId = 1001
 
     @Volatile var audioState: CallAudioState? = null
@@ -86,10 +87,11 @@ object CallSession {
         }
         callbacks.clear()
         calls.clear()
+        endingCalls.clear()
         hasActiveCalls = false
         callIds.clear()
         recordingCall = null
-        if (CallRecorder.isRecording) CallRecorder.stop()
+        if (CallRecorder.isRecording) CallRecorder.stopAsync()
         CallRecorder.releaseModeOverride()
         proximity?.release(waitForNoProximity = true)
         CallFlashController.stop()
@@ -110,17 +112,20 @@ object CallSession {
             val callback = object : Call.Callback() {
                 override fun onStateChanged(c: Call, state: Int) {
                     val stateSnapshot = synchronized(this@CallSession) {
-                        if (state == Call.STATE_DISCONNECTED) {
+                        if (state == Call.STATE_DISCONNECTED || state == Call.STATE_DISCONNECTING) {
+                            endingCalls.add(c)
                             proximity?.release(waitForNoProximity = true)
                         }
+                        hasActiveCalls = calls.any { isLiveCallLocked(it) }
                         if (CallRecorder.isRecording &&
                             recordingCall?.state != Call.STATE_ACTIVE &&
                             recordingCall?.state != Call.STATE_HOLDING
                         ) {
-                            CallRecorder.stop()
+                            CallRecorder.stopAsync()
                             recordingCall = null
                         }
                         if (state == Call.STATE_ACTIVE &&
+                            c !in endingCalls &&
                             prefs?.autoRecordCalls == true &&
                             !CallRecorder.isRecording &&
                             recordingCall == null
@@ -131,12 +136,12 @@ object CallSession {
                                 }
                             }
                         }
-                        if (calls.none { it.state == Call.STATE_RINGING }) {
+                        if (calls.none { it !in endingCalls && it.state == Call.STATE_RINGING }) {
                             CallerAnnouncer.stop()
                             CallFlashController.stop()
                         }
-                        if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
-                            if (CallRecorder.isRecording) CallRecorder.stop()
+                        if (calls.none { it !in endingCalls && (it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING) }) {
+                            if (CallRecorder.isRecording) CallRecorder.stopAsync()
                             recordingCall = null
                         }
                         applyProximityLocked()
@@ -153,7 +158,7 @@ object CallSession {
             callbacks[call] = callback
             call.registerCallback(callback)
             calls.add(call)
-            hasActiveCalls = true
+            hasActiveCalls = calls.any { isLiveCallLocked(it) }
             if (call.state == Call.STATE_ACTIVE &&
                 prefs?.autoRecordCalls == true &&
                 !CallRecorder.isRecording &&
@@ -181,23 +186,24 @@ object CallSession {
         val snapshot = synchronized(this) {
             callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
             calls.remove(call)
-            hasActiveCalls = calls.isNotEmpty()
+            endingCalls.remove(call)
+            hasActiveCalls = calls.any { isLiveCallLocked(it) }
             callIds.remove(call)
             if (recordingCall === call) {
-                if (CallRecorder.isRecording) CallRecorder.stop()
+                if (CallRecorder.isRecording) CallRecorder.stopAsync()
                 recordingCall = null
             }
-            if (calls.isEmpty()) {
+            if (!hasActiveCalls) {
                 proximity?.release(waitForNoProximity = true)
-                if (CallRecorder.isRecording) CallRecorder.stop()
+                if (CallRecorder.isRecording) CallRecorder.stopAsync()
                 recordingCall = null
                 CallRecorder.releaseModeOverride()
                 CallRecorder.clearError()
-                audioState = null
+                if (calls.isEmpty()) audioState = null
                 CallerAnnouncer.stop()
                 CallFlashController.stop()
             } else {
-                if (calls.none { it.state == Call.STATE_RINGING }) {
+                if (calls.none { it !in endingCalls && it.state == Call.STATE_RINGING }) {
                     CallFlashController.stop()
                 }
                 applyProximityLocked()
@@ -205,6 +211,9 @@ object CallSession {
             snapshotLocked()
         }
         dispatchSnapshot(snapshot)
+        if (snapshot.entries.isEmpty()) {
+            snapshot.context?.let { CallNotification.cancelAll(it) }
+        }
     }
 
     fun onAudioStateChanged(state: CallAudioState?) {
@@ -227,9 +236,36 @@ object CallSession {
     fun rejectOrEnd(call: Call? = currentCall) {
         CallerAnnouncer.stop()
         CallFlashController.stop()
+        val snapshot = synchronized(this) {
+            if (call != null) {
+                endingCalls.add(call)
+                val removedId = callIds[call]
+                if (recordingCall === call || calls.none { isLiveCallLocked(it) }) {
+                    if (CallRecorder.isRecording) CallRecorder.stopAsync()
+                    recordingCall = null
+                }
+                hasActiveCalls = calls.any { isLiveCallLocked(it) }
+                if (!hasActiveCalls) {
+                    proximity?.release(waitForNoProximity = true)
+                    appContext?.let { CallNotification.cancelAll(it) }
+                } else if (removedId != null) {
+                    appContext?.let { CallNotification.cancelForId(it, removedId) }
+                }
+                applyProximityLocked()
+            } else if (calls.none { isLiveCallLocked(it) }) {
+                hasActiveCalls = false
+                appContext?.let { CallNotification.cancelAll(it) }
+            }
+            snapshotLocked()
+        }
+        dispatchSnapshot(snapshot)
         try {
-            if (call?.state == Call.STATE_RINGING) call.reject(false, null)
-            else call?.disconnect()
+            if (call?.state == Call.STATE_RINGING) {
+                runCatching { call.reject(false, null) }
+                    .onFailure { runCatching { call.disconnect() } }
+            } else {
+                call?.disconnect()
+            }
         } catch (_: RuntimeException) {
         }
     }
@@ -237,7 +273,22 @@ object CallSession {
     fun rejectWithMessage(call: Call? = currentCall, message: String) {
         CallerAnnouncer.stop()
         CallFlashController.stop()
+        val snapshot = synchronized(this) {
+            if (call != null) {
+                endingCalls.add(call)
+                val removedId = callIds[call]
+                hasActiveCalls = calls.any { isLiveCallLocked(it) }
+                if (!hasActiveCalls) {
+                    appContext?.let { CallNotification.cancelAll(it) }
+                } else if (removedId != null) {
+                    appContext?.let { CallNotification.cancelForId(it, removedId) }
+                }
+            }
+            snapshotLocked()
+        }
+        dispatchSnapshot(snapshot)
         runCatching { call?.reject(true, message) }
+            .onFailure { runCatching { call?.disconnect() } }
     }
 
     fun toggleHold(call: Call? = currentCall) {
@@ -368,28 +419,35 @@ object CallSession {
         applyProximityLocked()
     }
 
+    private fun isLiveCallLocked(call: Call): Boolean =
+        call !in endingCalls &&
+            call.state != Call.STATE_DISCONNECTED &&
+            call.state != Call.STATE_DISCONNECTING
+
     private fun pickCurrentLocked(): Call? {
-        if (calls.isEmpty()) return null
+        val live = calls.filter { isLiveCallLocked(it) }
+        if (live.isEmpty()) return null
         val priority = listOf(
             Call.STATE_RINGING,
             Call.STATE_ACTIVE,
             Call.STATE_DIALING,
             Call.STATE_CONNECTING,
             Call.STATE_NEW,
-            Call.STATE_HOLDING,
-            Call.STATE_DISCONNECTING
+            Call.STATE_HOLDING
         )
         for (state in priority) {
-            calls.firstOrNull { it.state == state }?.let { return it }
+            live.firstOrNull { it.state == state }?.let { return it }
         }
-        return calls.first()
+        return live.first()
     }
 
     private fun applyProximityLocked() {
         val hasActiveOrDialing = calls.any {
-            it.state == Call.STATE_ACTIVE ||
-                it.state == Call.STATE_DIALING ||
-                it.state == Call.STATE_CONNECTING
+            isLiveCallLocked(it) && (
+                it.state == Call.STATE_ACTIVE ||
+                    it.state == Call.STATE_DIALING ||
+                    it.state == Call.STATE_CONNECTING
+                )
         }
         val engage = ProximityPolicy.shouldEngage(
             hasActiveOrDialingCall = hasActiveOrDialing,
@@ -406,10 +464,12 @@ object CallSession {
     )
 
     private fun snapshotLocked(): NotifySnapshot {
-        val entries = calls.map { call ->
-            val id = callIds.getOrPut(call) { nextCallId++ }
-            id to call
-        }
+        val entries = calls
+            .filter { isLiveCallLocked(it) }
+            .map { call ->
+                val id = callIds.getOrPut(call) { nextCallId++ }
+                id to call
+            }
         return NotifySnapshot(appContext, entries, listener)
     }
 

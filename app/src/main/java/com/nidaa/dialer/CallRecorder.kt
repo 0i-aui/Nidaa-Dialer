@@ -738,8 +738,44 @@ object CallRecorder {
         return null
     }
 
-    @Synchronized
+    private class PendingStopJob(
+        val mr: MediaRecorder?,
+        val pcm: AudioPcmRecorder?,
+        val file: File?,
+        val uri: Uri?,
+        val descriptor: ParcelFileDescriptor?,
+        val ctx: Context?,
+        val hadAudio: Boolean,
+        val hadSilentDownlink: Boolean,
+        val wasMicFallback: Boolean,
+        val wasMuted: Boolean,
+        val elapsed: Long,
+        val wasRecording: Boolean,
+        val capturedAudioManager: AudioManager?,
+        val shouldReleaseMode: Boolean,
+        val previousRoute: Int?
+    )
+
+    private val stopExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "NidaaRecorderStop").apply { isDaemon = true }
+    }
+
+    /**
+     * Non-blocking stop for Telecom/UI threads: detaches recording state in <1ms
+     * so `isRecording` flips false immediately, then tears down hardware, releases
+     * audio mode override, encodes WAV->AAC, and prunes expired files off-thread.
+     */
+    fun stopAsync() {
+        val job = synchronized(this) { detachForStopLocked() } ?: return
+        stopExecutor.execute { finalizeStopJob(job) }
+    }
+
     fun stop(): File? {
+        val job = synchronized(this) { detachForStopLocked() } ?: return null
+        return finalizeStopJob(job)
+    }
+
+    private fun detachForStopLocked(): PendingStopJob? {
         recordingSession++
         samplerThread?.interrupt()
         samplerThread = null
@@ -749,6 +785,14 @@ object CallRecorder {
         val descriptor = activeDescriptor
         val uri = activeUri
         val ctx = recordingContext
+        val wasRecording = isRecording
+        if (mr == null && pcm == null && file == null && uri == null && descriptor == null && !wasRecording) {
+            releaseModeOverrideLocked()
+            restoreRouteIfChangedLocked()
+            recordingContext = null
+            return null
+        }
+
         val hadAudio = capturedNonZeroAudio || (pcm?.peakAmplitude ?: 0) > 0
         val hadSilentDownlink = activeIsDualTrackDownlink &&
             !capturedNonZeroPrimary &&
@@ -756,6 +800,9 @@ object CallRecorder {
         val wasMicFallback = isMicOnlyFallback
         val wasMuted = mutedWarning || (pcm?.isMutedBySystem() == true)
         val elapsed = elapsedMillis()
+        val capturedManager = audioManager
+        val shouldReleaseMode = modeOverrideApplied
+        val prevRoute = routeChangedByRecorder
 
         mediaRecorder = null
         pcmRecorder = null
@@ -767,7 +814,6 @@ object CallRecorder {
         candidateQueue = emptyList()
         candidateIndex = -1
         candidateVerified = false
-        val wasRecording = isRecording
         isRecording = false
         startElapsedMillis = 0L
         activeSourceLabel = null
@@ -776,79 +822,119 @@ object CallRecorder {
         activeForceCommunicationMode = false
         activeEffectsDisabledCount = -1
         lastPeakAmplitude = 0
-        var stopFailed = false
-        var encodedFile: File? = file
+        if (shouldReleaseMode && shouldReleaseAudioModeNow(CallSession.hasActiveCalls)) {
+            modeOverrideApplied = false
+        }
+        routeChangedByRecorder = null
+        recordingContext = null
+        lastRecordingMuted = wasMuted
 
-        if (pcm != null) {
-            val wroteData = pcm.stop()
+        return PendingStopJob(
+            mr = mr,
+            pcm = pcm,
+            file = file,
+            uri = uri,
+            descriptor = descriptor,
+            ctx = ctx,
+            hadAudio = hadAudio,
+            hadSilentDownlink = hadSilentDownlink,
+            wasMicFallback = wasMicFallback,
+            wasMuted = wasMuted,
+            elapsed = elapsed,
+            wasRecording = wasRecording,
+            capturedAudioManager = capturedManager,
+            shouldReleaseMode = shouldReleaseMode && !modeOverrideApplied,
+            previousRoute = prevRoute
+        )
+    }
+
+    private fun finalizeStopJob(job: PendingStopJob): File? {
+        var stopFailed = false
+        var encodedFile: File? = job.file
+
+        if (job.pcm != null) {
+            val wroteData = job.pcm.stop()
             if (!wroteData) {
                 stopFailed = true
-                if (file != null && file.exists() && file.length() <= 44L) file.delete()
-                if (uri != null) {
-                    runCatching { ctx?.contentResolver?.delete(uri, null, null) }
+                if (job.file != null && job.file.exists() && job.file.length() <= 44L) job.file.delete()
+                if (job.uri != null) {
+                    runCatching { job.ctx?.contentResolver?.delete(job.uri, null, null) }
                 }
-            } else if (ctx != null) {
+            } else if (job.shouldReleaseMode && job.capturedAudioManager != null) {
+                // Release comm-mode override BEFORE long AAC transcoding so the
+                // device exits call audio mode immediately on hangup.
+                runCatching { job.capturedAudioManager.mode = AudioManager.MODE_NORMAL }
+                val after = runCatching { job.capturedAudioManager.mode }.getOrDefault(-1)
+                RecordingDiagnostics.log(RecordingDiagnostics.stopLine(after))
+                CallSession.logDiagnostic("recorder comm mode released readback=$after")
+            }
+            if (wroteData && job.ctx != null) {
                 // v1.4.0: production PCM recordings are stored as AAC-LC
                 // 96 kbps encoded from the untouched WAV master. The WAV
                 // is kept only when encoding fails (honest fallback).
-                encodedFile = encodePcmMasterLocked(ctx, file, uri, pcm.actualSampleRate)
+                encodedFile = encodePcmMasterLocked(job.ctx, job.file, job.uri, job.pcm.actualSampleRate)
             }
         }
-        if (mr != null) {
+        if (job.mr != null) {
             try {
-                mr.stop()
+                job.mr.stop()
             } catch (_: RuntimeException) {
                 stopFailed = true
-                if (file != null && file.exists() && file.length() < 1024L) file.delete()
-                if (uri != null) {
-                    runCatching { ctx?.contentResolver?.delete(uri, null, null) }
+                if (job.file != null && job.file.exists() && job.file.length() < 1024L) job.file.delete()
+                if (job.uri != null) {
+                    runCatching { job.ctx?.contentResolver?.delete(job.uri, null, null) }
                 }
             } finally {
-                runCatching { mr.reset() }
-                runCatching { mr.release() }
+                runCatching { job.mr.reset() }
+                runCatching { job.mr.release() }
             }
         }
-        runCatching { descriptor?.close() }
-        if (file != null && file.exists() && file.length() == 0L) {
-            file.delete()
+        runCatching { job.descriptor?.close() }
+        if (job.file != null && job.file.exists() && job.file.length() == 0L) {
+            job.file.delete()
         }
-        releaseModeOverrideLocked()
-        restoreRouteIfChangedLocked()
-        recordingContext = null
-        lastRecordingMuted = wasMuted
+        if (job.pcm == null && job.shouldReleaseMode && job.capturedAudioManager != null) {
+            runCatching { job.capturedAudioManager.mode = AudioManager.MODE_NORMAL }
+            val after = runCatching { job.capturedAudioManager.mode }.getOrDefault(-1)
+            RecordingDiagnostics.log(RecordingDiagnostics.stopLine(after))
+            CallSession.logDiagnostic("recorder comm mode released readback=$after")
+        }
+        if (job.previousRoute != null) {
+            runCatching { CallSession.setAudioRoute(job.previousRoute) }
+        }
 
         if (stopFailed) {
             val msg = "تعذّر إنهاء ملف التسجيل؛ قد يكون الملف غير صالح."
             lastError = msg
-            ctx?.let { CallNotification.postRecordingAlert(it, "خطأ في حفظ التسجيل", msg) }
-        } else if (wasRecording && !hadAudio && elapsed >= SILENCE_WARN_MILLIS) {
+            job.ctx?.let { CallNotification.postRecordingAlert(it, "خطأ في حفظ التسجيل", msg) }
+        } else if (job.wasRecording && !job.hadAudio && job.elapsed >= SILENCE_WARN_MILLIS) {
             val msg = "تنبيه: تم الحفظ لكن التسجيل صامت تمامًا (صوت صفر). اختبر الملف."
             lastError = msg
             silenceWarning = true
-            ctx?.let { CallNotification.postRecordingAlert(it, "التسجيل صامت تمامًا", msg) }
-        } else if (wasRecording && hadSilentDownlink && elapsed >= SILENCE_WARN_MILLIS) {
+            job.ctx?.let { CallNotification.postRecordingAlert(it, "التسجيل صامت تمامًا", msg) }
+        } else if (job.wasRecording && job.hadSilentDownlink && job.elapsed >= SILENCE_WARN_MILLIS) {
             val msg = "تنبيه: تم الحفظ لكن قناة صوت الطرف الآخر كانت صامتة على هذا الجهاز."
             lastError = msg
             downlinkSilentWarning = true
-            ctx?.let { CallNotification.postRecordingAlert(it, "صوت الطرف الآخر غير مسجّل", msg) }
+            job.ctx?.let { CallNotification.postRecordingAlert(it, "صوت الطرف الآخر غير مسجّل", msg) }
         }
-        if (wasRecording) {
+        if (job.wasRecording) {
             CallSession.logDiagnostic(
-                "recorder stopped hadAudio=$hadAudio micOnly=$wasMicFallback " +
-                    "muted=$wasMuted rate=${pcm?.actualSampleRate ?: -1} " +
-                    "downlinkSilent=$hadSilentDownlink stopFailed=$stopFailed"
+                "recorder stopped hadAudio=${job.hadAudio} micOnly=${job.wasMicFallback} " +
+                    "muted=${job.wasMuted} rate=${job.pcm?.actualSampleRate ?: -1} " +
+                    "downlinkSilent=${job.hadSilentDownlink} stopFailed=$stopFailed"
             )
-            if (ctx != null) {
-                val retention = DialPrefs(ctx).recordingRetentionDays
+            if (job.ctx != null) {
+                val retention = DialPrefs(job.ctx).recordingRetentionDays
                 if (retention > 0) {
-                    runCatching { pruneExpiredRecordings(ctx, retention) }
+                    runCatching { pruneExpiredRecordings(job.ctx, retention) }
                 }
             }
         }
         return if (encodedFile != null && encodedFile.exists() && encodedFile.length() > 0L) {
             encodedFile
-        } else if (file != null && file.exists() && file.length() > 0L) {
-            file
+        } else if (job.file != null && job.file.exists() && job.file.length() > 0L) {
+            job.file
         } else {
             null
         }

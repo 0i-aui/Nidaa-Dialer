@@ -17,7 +17,14 @@ class CallActionReceiver : BroadcastReceiver() {
         when (intent?.action) {
             CallNotification.ACTION_ANSWER -> CallSession.answer(target)
             CallNotification.ACTION_REJECT,
-            CallNotification.ACTION_END -> CallSession.rejectOrEnd(target)
+            CallNotification.ACTION_END -> {
+                if (target != null) {
+                    CallSession.rejectOrEnd(target)
+                } else {
+                    if (callId >= 0) CallNotification.cancelForId(context, callId)
+                    if (!CallSession.hasActiveCalls) CallNotification.cancelAll(context)
+                }
+            }
             CallNotification.ACTION_TOGGLE_MUTE -> CallSession.toggleMute()
             CallNotification.ACTION_TOGGLE_SPEAKER -> CallSession.toggleSpeaker()
         }

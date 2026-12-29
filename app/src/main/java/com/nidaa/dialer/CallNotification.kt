@@ -37,7 +37,7 @@ object CallNotification {
 
     private val activeNotificationIds = mutableSetOf<Int>()
 
-    /** Posts/updates one ongoing notification per live call and cancels stale ones. */
+    /** Posts/updates one ongoing notification per live call and cancels stale/orphan ones. */
     @Synchronized
     fun updateAll(context: Context, entries: List<Pair<Int, Call>>) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -45,23 +45,35 @@ object CallNotification {
             CallSession.logDiagnostic("notification skipped: no NotificationManager")
             return
         }
-        val aliveIds = entries
-            .filter { (_, call) -> call.state != Call.STATE_DISCONNECTED }
-            .map { it.first }
-            .toSet()
+        val aliveEntries = entries.filter { (_, call) ->
+            call.state != Call.STATE_DISCONNECTED && call.state != Call.STATE_DISCONNECTING
+        }
+        val aliveIds = aliveEntries.map { it.first }.toSet()
 
-        // Cancel notifications for calls that ended or were removed
-        val stale = activeNotificationIds - aliveIds
-        stale.forEach { id ->
+        // Cancel tracked IDs AND any orphan call notification left behind in the shade
+        // across service restarts or process rebinds.
+        val toCancel = mutableSetOf<Int>()
+        toCancel.addAll(activeNotificationIds - aliveIds)
+        runCatching {
+            manager.activeNotifications.forEach { sbn ->
+                val isCallNotif = sbn.id != ALERT_NOTIFICATION_ID && (
+                    sbn.notification.channelId == CHANNEL_ID ||
+                        sbn.notification.category == Notification.CATEGORY_CALL
+                    )
+                if (isCallNotif && sbn.id !in aliveIds) {
+                    toCancel.add(sbn.id)
+                }
+            }
+        }
+        toCancel.forEach { id ->
             runCatching { manager.cancel(id) }
             CallSession.logDiagnostic("notification cancelled id=$id")
         }
         activeNotificationIds.clear()
 
-        if (aliveIds.isEmpty()) return
+        if (aliveEntries.isEmpty()) return
         ensureChannel(manager)
-        entries.forEach { (id, call) ->
-            if (call.state == Call.STATE_DISCONNECTED) return@forEach
+        aliveEntries.forEach { (id, call) ->
             try {
                 manager.notify(id, build(context, id, call))
                 activeNotificationIds.add(id)
@@ -74,12 +86,34 @@ object CallNotification {
         }
     }
 
+    /** Immediately cancels a single call notification ID (e.g. on End/Reject tap). */
+    @Synchronized
+    fun cancelForId(context: Context, notificationId: Int) {
+        if (notificationId < 0 || notificationId == ALERT_NOTIFICATION_ID) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.cancel(notificationId) }
+        activeNotificationIds.remove(notificationId)
+        CallSession.logDiagnostic("notification force-cancelled id=$notificationId")
+    }
+
     @Synchronized
     fun cancelAll(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        activeNotificationIds.forEach { id -> runCatching { manager.cancel(id) } }
+        val toCancel = mutableSetOf<Int>()
+        toCancel.addAll(activeNotificationIds)
+        toCancel.add(FOREGROUND_NOTIFICATION_ID)
+        runCatching {
+            manager.activeNotifications.forEach { sbn ->
+                val isCallNotif = sbn.id != ALERT_NOTIFICATION_ID && (
+                    sbn.notification.channelId == CHANNEL_ID ||
+                        sbn.notification.category == Notification.CATEGORY_CALL
+                    )
+                if (isCallNotif) toCancel.add(sbn.id)
+            }
+        }
+        toCancel.forEach { id -> runCatching { manager.cancel(id) } }
         activeNotificationIds.clear()
-        CallSession.logDiagnostic("all call notifications cancelled")
+        CallSession.logDiagnostic("all call notifications cancelled count=${toCancel.size}")
     }
 
     /** Surfaces recording start failures, save errors, or sustained silence honestly. */

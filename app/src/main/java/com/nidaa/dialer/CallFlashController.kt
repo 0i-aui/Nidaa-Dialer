@@ -36,6 +36,7 @@ object CallFlashController {
             val ctx: Context
             val nextOn: Boolean
             val delay: Long
+            val finishNow: Boolean
             synchronized(lock) {
                 if (!active) return
                 ctx = activeContext ?: return
@@ -46,11 +47,18 @@ object CallFlashController {
                 if (!isOnPhase && remainingPulses > 0) {
                     remainingPulses--
                     if (remainingPulses == 0) {
-                        setTorchLocked(ctx, false)
                         active = false
-                        return
+                        finishNow = true
+                    } else {
+                        finishNow = false
                     }
+                } else {
+                    finishNow = false
                 }
+            }
+            if (finishNow) {
+                setTorchLocked(ctx, false)
+                return
             }
             setTorchLocked(ctx, nextOn)
             synchronized(lock) {
