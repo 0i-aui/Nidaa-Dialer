@@ -92,6 +92,8 @@ object CallSession {
         if (CallRecorder.isRecording) CallRecorder.stop()
         CallRecorder.releaseModeOverride()
         proximity?.release(waitForNoProximity = true)
+        CallFlashController.stop()
+        CallerAnnouncer.stop()
         appContext?.let { CallNotification.cancelAll(it) }
         audioState = null
     }
@@ -131,6 +133,7 @@ object CallSession {
                         }
                         if (calls.none { it.state == Call.STATE_RINGING }) {
                             CallerAnnouncer.stop()
+                            CallFlashController.stop()
                         }
                         if (calls.none { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING }) {
                             if (CallRecorder.isRecording) CallRecorder.stop()
@@ -167,7 +170,10 @@ object CallSession {
         }
         dispatchSnapshot(snapshot)
         if (call.state == Call.STATE_RINGING) {
-            appContext?.let { CallerAnnouncer.announceIfAllowed(it, call) }
+            appContext?.let { ctx ->
+                CallerAnnouncer.announceIfAllowed(ctx, call)
+                CallFlashController.startIfAllowed(ctx)
+            }
         }
     }
 
@@ -189,7 +195,11 @@ object CallSession {
                 CallRecorder.clearError()
                 audioState = null
                 CallerAnnouncer.stop()
+                CallFlashController.stop()
             } else {
+                if (calls.none { it.state == Call.STATE_RINGING }) {
+                    CallFlashController.stop()
+                }
                 applyProximityLocked()
             }
             snapshotLocked()
@@ -210,11 +220,13 @@ object CallSession {
 
     fun answer(call: Call? = currentCall) {
         CallerAnnouncer.stop()
+        CallFlashController.stop()
         runCatching { call?.answer(VideoProfile.STATE_AUDIO_ONLY) }
     }
 
     fun rejectOrEnd(call: Call? = currentCall) {
         CallerAnnouncer.stop()
+        CallFlashController.stop()
         try {
             if (call?.state == Call.STATE_RINGING) call.reject(false, null)
             else call?.disconnect()
@@ -224,6 +236,7 @@ object CallSession {
 
     fun rejectWithMessage(call: Call? = currentCall, message: String) {
         CallerAnnouncer.stop()
+        CallFlashController.stop()
         runCatching { call?.reject(true, message) }
     }
 

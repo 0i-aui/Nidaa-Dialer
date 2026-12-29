@@ -130,6 +130,26 @@ class DialPrefs(context: Context) {
             prefs.edit().putInt(KEY_RECORDING_RETENTION_DAYS, safe).apply()
         }
 
+    /** Camera torch flash alert on incoming ringing calls (off by default). */
+    var flashOnIncomingCall: Boolean
+        get() = prefs.getBoolean(KEY_FLASH_ON_INCOMING, false)
+        set(value) { prefs.edit().putBoolean(KEY_FLASH_ON_INCOMING, value).apply() }
+
+    /** Reads incoming notifications aloud in Egyptian Arabic via NotificationListenerService (off by default). */
+    var readNotificationsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_READ_NOTIFICATIONS, false)
+        set(value) { prefs.edit().putBoolean(KEY_READ_NOTIFICATIONS, value).apply() }
+
+    /** Skips reading notifications aloud when ringer is silent or vibrate (unless headset connected). */
+    var readNotificationsRespectSilent: Boolean
+        get() = prefs.getBoolean(KEY_READ_NOTIFICATIONS_RESPECT_SILENT, true)
+        set(value) { prefs.edit().putBoolean(KEY_READ_NOTIFICATIONS_RESPECT_SILENT, value).apply() }
+
+    /** Hides notification text/content while the lock screen is active without a headset. */
+    var readNotificationsHideOnLockScreen: Boolean
+        get() = prefs.getBoolean(KEY_READ_NOTIFICATIONS_HIDE_LOCK, true)
+        set(value) { prefs.edit().putBoolean(KEY_READ_NOTIFICATIONS_HIDE_LOCK, value).apply() }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -146,7 +166,11 @@ class DialPrefs(context: Context) {
         KEY_DIAL_STYLE to dialStyle.toString(),
         KEY_DIAL_SOUNDS to dialSoundsEnabled.toString(),
         KEY_CONTACTS_CUBE_STYLE to contactsCubeStyle.toString(),
-        KEY_RECORDING_RETENTION_DAYS to recordingRetentionDays.toString()
+        KEY_RECORDING_RETENTION_DAYS to recordingRetentionDays.toString(),
+        KEY_FLASH_ON_INCOMING to flashOnIncomingCall.toString(),
+        KEY_READ_NOTIFICATIONS to readNotificationsEnabled.toString(),
+        KEY_READ_NOTIFICATIONS_RESPECT_SILENT to readNotificationsRespectSilent.toString(),
+        KEY_READ_NOTIFICATIONS_HIDE_LOCK to readNotificationsHideOnLockScreen.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -197,6 +221,18 @@ class DialPrefs(context: Context) {
             ?.takeIf { it in CallRecorder.RETENTION_OPTIONS }?.let {
                 editor.putInt(KEY_RECORDING_RETENTION_DAYS, it)
             }
+        values[KEY_FLASH_ON_INCOMING]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_FLASH_ON_INCOMING, it)
+        }
+        values[KEY_READ_NOTIFICATIONS]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_READ_NOTIFICATIONS, it)
+        }
+        values[KEY_READ_NOTIFICATIONS_RESPECT_SILENT]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_READ_NOTIFICATIONS_RESPECT_SILENT, it)
+        }
+        values[KEY_READ_NOTIFICATIONS_HIDE_LOCK]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_READ_NOTIFICATIONS_HIDE_LOCK, it)
+        }
         editor.apply()
     }
 
@@ -231,5 +267,9 @@ class DialPrefs(context: Context) {
         private const val KEY_DIAL_SOUNDS = "dial_sounds_enabled"
         private const val KEY_CONTACTS_CUBE_STYLE = "contacts_cube_style"
         private const val KEY_RECORDING_RETENTION_DAYS = "recording_retention_days"
+        private const val KEY_FLASH_ON_INCOMING = "flash_on_incoming_call"
+        private const val KEY_READ_NOTIFICATIONS = "read_notifications_enabled"
+        private const val KEY_READ_NOTIFICATIONS_RESPECT_SILENT = "read_notifications_respect_silent"
+        private const val KEY_READ_NOTIFICATIONS_HIDE_LOCK = "read_notifications_hide_lock"
     }
 }

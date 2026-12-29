@@ -4,4 +4,9 @@
     <string name="incall_service_label">خدمة مكالمات نداء</string>
     <string name="recorder_helper_label">مساعد تسجيل نداء</string>
     <string name="recorder_helper_description">خدمة اختيارية يفعّلها المستخدم يدويًا لتحسين استقرار تسجيل المكالمات محليًا على Android 10 بمصدر VOICE_RECOGNITION. لا تقرأ هذه الخدمة محتوى الشاشة أو الرسائل أو كلمات السر أو جهات الاتصال، ولا تتصل بالإنترنت، ولا ترفع أي بيانات خارج الجهاز.</string>
+    <string name="notification_reader_label">قارئ إشعارات نداء</string>
+    <string name="shortcut_messages_short">الرسائل</string>
+    <string name="shortcut_messages_long">فتح تاب الرسائل في نداء</string>
+    <string name="shortcut_recordings_short">التسجيلات</string>
+    <string name="shortcut_recordings_long">فتح تسجيلات المكالمات</string>
 </resources>

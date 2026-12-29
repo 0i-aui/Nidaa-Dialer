@@ -22,7 +22,9 @@ data class RecentRow(
     val durationSeconds: Long,
     val simLabel: String?,
     val photoUri: Uri? = null,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val repeatCount: Int = 1,
+    val groupedCalls: List<RecentRow> = emptyList()
 )
 
 data class ContactRow(
@@ -32,7 +34,8 @@ data class ContactRow(
     val contactId: Long = -1L,
     val source: ContactSource = ContactSource.UNKNOWN,
     val accountName: String? = null,
-    val typeLabel: String? = null
+    val typeLabel: String? = null,
+    val isStarred: Boolean = false
 )
 
 /**
@@ -62,6 +65,7 @@ class RecentAdapter(
         val avatarInitial: TextView,
         val avatarPhoto: ImageView,
         val title: TextView,
+        val countBadge: TextView,
         val typeIcon: ImageView,
         val meta: TextView,
         val simBadge: TextView,
@@ -119,6 +123,11 @@ class RecentAdapter(
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
+            val titleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             val title = TextView(context).apply {
                 textSize = 16f
                 maxLines = 1
@@ -126,6 +135,29 @@ class RecentAdapter(
                 gravity = Gravity.START
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             }
+            val countBadge = TextView(context).apply {
+                textSize = 11f
+                typeface = UiKit.numeric(context, bold = true)
+                setPadding(
+                    UiKit.dp(context, 7),
+                    UiKit.dp(context, 1),
+                    UiKit.dp(context, 7),
+                    UiKit.dp(context, 1)
+                )
+                maxLines = 1
+                visibility = View.GONE
+            }
+            titleRow.addView(
+                title,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            titleRow.addView(
+                countBadge,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = UiKit.dp(context, 6) }
+            )
             val metaRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -165,7 +197,7 @@ class RecentAdapter(
                 maxLines = 1
                 visibility = View.GONE
             }
-            infoCol.addView(title)
+            infoCol.addView(titleRow)
             infoCol.addView(
                 metaRow,
                 LinearLayout.LayoutParams(
@@ -221,7 +253,7 @@ class RecentAdapter(
                 )
             }
             holder = Holder(
-                cardView, avatarInitial, avatarPhoto, title, typeIcon, meta, simBadge, quickCall
+                cardView, avatarInitial, avatarPhoto, title, countBadge, typeIcon, meta, simBadge, quickCall
             )
             wrapper.tag = holder
         }
@@ -257,6 +289,20 @@ class RecentAdapter(
         holder.title.setTextColor(
             context.getColor(if (isMissed) R.color.call_red else R.color.on_surface)
         )
+        if (row.repeatCount > 1) {
+            holder.countBadge.text = "×${row.repeatCount}"
+            holder.countBadge.setTextColor(
+                context.getColor(if (isMissed) R.color.call_red else R.color.accent)
+            )
+            holder.countBadge.background = UiKit.rounded(
+                context,
+                context.getColor(if (isMissed) R.color.call_red_container else R.color.accent_container),
+                10f
+            )
+            holder.countBadge.visibility = View.VISIBLE
+        } else {
+            holder.countBadge.visibility = View.GONE
+        }
 
         val seed = row.name ?: row.number
         holder.avatarInitial.background = UiKit.avatarGradient(context, seed)
@@ -316,7 +362,10 @@ class RecentAdapter(
                 false
             }
         }
-        holder.cardView.contentDescription = "$display، $typeLabel، $whenText"
+        holder.cardView.contentDescription = buildString {
+            append("$display، $typeLabel، $whenText")
+            if (row.repeatCount > 1) append("، ${row.repeatCount} مكالمات")
+        }
         return wrapper
     }
 }
@@ -332,9 +381,20 @@ class ContactAdapter(
 ) : BaseAdapter() {
 
     private var rows: List<ContactRow> = emptyList()
+    private var favoriteKeys: Set<String> = emptySet()
+    private var speedDialByNumber: Map<String, String> = emptyMap()
+    private var notesByNumber: Map<String, DailyCallStore.NoteEntry> = emptyMap()
 
-    fun update(newRows: List<ContactRow>) {
+    fun update(
+        newRows: List<ContactRow>,
+        favorites: Set<String> = favoriteKeys,
+        speedDials: Map<String, String> = speedDialByNumber,
+        notes: Map<String, DailyCallStore.NoteEntry> = notesByNumber
+    ) {
         rows = newRows
+        favoriteKeys = favorites
+        speedDialByNumber = speedDials
+        notesByNumber = notes
         notifyDataSetChanged()
     }
 
@@ -347,8 +407,11 @@ class ContactAdapter(
         val photo: ImageView,
         val avatar: TextView,
         val name: TextView,
+        val starIcon: ImageView,
+        val speedBadge: TextView,
         val number: TextView,
         val source: TextView,
+        val notePreview: TextView,
         val quickCall: ImageButton
     )
 
@@ -403,6 +466,11 @@ class ContactAdapter(
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
             }
+            val nameRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             val name = TextView(context).apply {
                 textSize = 16f
                 typeface = UiKit.arabic(context, bold = true)
@@ -412,6 +480,44 @@ class ContactAdapter(
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 setTextColor(context.getColor(R.color.on_surface))
             }
+            val starIcon = ImageView(context).apply {
+                setImageDrawable(
+                    UiKit.tintedIcon(context, R.drawable.ic_star, context.getColor(R.color.warning_amber), 15)
+                )
+                contentDescription = "مفضلة"
+                visibility = View.GONE
+            }
+            val speedBadge = TextView(context).apply {
+                textSize = 10.5f
+                typeface = UiKit.numeric(context, bold = true)
+                setTextColor(UiKit.themedColor(context, R.color.accent))
+                background = UiKit.rounded(context, UiKit.themedColor(context, R.color.accent_container), 8f)
+                setPadding(
+                    UiKit.dp(context, 6),
+                    UiKit.dp(context, 1),
+                    UiKit.dp(context, 6),
+                    UiKit.dp(context, 1)
+                )
+                maxLines = 1
+                visibility = View.GONE
+            }
+            nameRow.addView(
+                name,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            nameRow.addView(
+                starIcon,
+                LinearLayout.LayoutParams(UiKit.dp(context, 15), UiKit.dp(context, 15)).apply {
+                    marginStart = UiKit.dp(context, 6)
+                }
+            )
+            nameRow.addView(
+                speedBadge,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = UiKit.dp(context, 6) }
+            )
             val number = TextView(context).apply {
                 textSize = 13f
                 typeface = UiKit.numeric(context, bold = false)
@@ -432,9 +538,20 @@ class ContactAdapter(
                 setTextColor(context.getColor(R.color.accent))
                 visibility = View.GONE
             }
-            texts.addView(name)
+            val notePreview = TextView(context).apply {
+                textSize = 11.5f
+                typeface = UiKit.arabic(context, bold = false)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setTextColor(context.getColor(R.color.on_surface_variant))
+                visibility = View.GONE
+            }
+            texts.addView(nameRow)
             texts.addView(number)
             texts.addView(source)
+            texts.addView(notePreview)
             cardView.addView(
                 texts,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -474,8 +591,19 @@ class ContactAdapter(
                     )
                 )
             }
-            holder = Holder(cardView, photo, avatar, name, number, source, quickCall)
+            holder = Holder(
+                cardView, photo, avatar, name, starIcon, speedBadge, number, source, notePreview, quickCall
+            )
             wrapper.tag = holder
+        }
+
+        val key = DailyCallStore.normalizeKey(row.number)
+        val isFav = row.isStarred || (key.isNotEmpty() && key in favoriteKeys)
+        val speedDigit = if (key.isNotEmpty()) speedDialByNumber[key] else null
+        val notePreviewText = if (key.isNotEmpty()) {
+            DailyCallStore.formatNotePreview(notesByNumber[key])
+        } else {
+            null
         }
 
         holder.avatar.background = UiKit.avatarGradient(context, row.name)
@@ -483,6 +611,13 @@ class ContactAdapter(
         UiKit.loadPhoto(context, row.photoUri, holder.photo, holder.avatar)
         holder.photo.contentDescription = "صورة ${row.name}"
         holder.name.text = row.name
+        holder.starIcon.visibility = if (isFav) View.VISIBLE else View.GONE
+        if (!speedDigit.isNullOrBlank()) {
+            holder.speedBadge.text = "سريع $speedDigit"
+            holder.speedBadge.visibility = View.VISIBLE
+        } else {
+            holder.speedBadge.visibility = View.GONE
+        }
         holder.number.text = row.number
         val sourceText = buildString {
             append(ContactSources.label(row.source))
@@ -490,6 +625,12 @@ class ContactAdapter(
         }
         holder.source.text = sourceText
         holder.source.visibility = View.VISIBLE
+        if (!notePreviewText.isNullOrBlank()) {
+            holder.notePreview.text = notePreviewText
+            holder.notePreview.visibility = View.VISIBLE
+        } else {
+            holder.notePreview.visibility = View.GONE
+        }
 
         val sanitized = NumberSanitizer.sanitize(row.number)
         if (NumberSanitizer.isDialable(sanitized)) {

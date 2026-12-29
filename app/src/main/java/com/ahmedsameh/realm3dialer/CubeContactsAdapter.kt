@@ -49,20 +49,20 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
         color = Color.argb(95, 255, 255, 255)
     }
     private val faceRect = RectF()
-    private val camZ = -maxOf(8f, context.resources.displayMetrics.density * 4.5f)
+    private val camZ = -maxOf(18f, context.resources.displayMetrics.density * 12f)
 
     /** Rotation around X-axis in degrees: negative below center, positive above. */
     var tiltDeg: Float = 0f
         set(value) {
-            val clamped = value.coerceIn(-68f, 68f)
-            if (abs(field - clamped) < 0.05f) return
+            val clamped = value.coerceIn(-46f, 46f)
+            if (abs(field - clamped) < 0.25f) return
             field = clamped
             invalidate()
         }
 
     init {
-        clipChildren = false
-        clipToPadding = false
+        clipChildren = true
+        clipToPadding = true
     }
 
     /** Updates [tiltDeg] from this row's vertical offset relative to [listView]. */
@@ -71,16 +71,21 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
         if (listHeight <= 0 || height <= 0) return
         val viewportCenter = listHeight / 2f
         val rowCenter = top + height / 2f
-        val norm = ((rowCenter - viewportCenter) / (listHeight / 2f)).coerceIn(-1.25f, 1.25f)
-        tiltDeg = -norm * 54f
+        val norm = ((rowCenter - viewportCenter) / (listHeight / 2f)).coerceIn(-1.0f, 1.0f)
+        tiltDeg = -norm * 42f
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         val child = if (childCount > 0) getChildAt(0) else null
-        if (child == null || child.height <= 0 || width <= 0) {
+        if (child == null || child.height <= 0 || width <= 0 || height <= 0) {
             super.dispatchDraw(canvas)
             return
         }
+
+        // Clip strictly to this row's container bounds so angled faces never bleed
+        // across adjacent rows, filter chips, or trigger HWUI dirty-rect black tiles.
+        val outerSave = canvas.save()
+        canvas.clipRect(0, 0, width, height)
 
         val cx = width / 2f
         val cy = height / 2f
@@ -88,9 +93,7 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
         val halfH = faceH / 2f
         val r = halfH
         val absTiltRad = Math.toRadians(abs(tiltDeg).toDouble())
-        // Slight pullback so the widest hexagonal seam edge stays framed on screen
-        // while keeping the dramatic 3D flare just like the classic cube dialer.
-        val pullbackZ = r * (cos(absTiltRad) + sin(absTiltRad) - 1.0).toFloat() * 0.72f
+        val pullbackZ = r * (cos(absTiltRad) + sin(absTiltRad) - 1.0).toFloat() * 0.45f
 
         val left = child.left.toFloat()
         val topY = child.top.toFloat()
@@ -99,7 +102,7 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
         faceRect.set(left, topY, right, bottomY)
 
         val drawingTime = drawingTime
-        val showAdjacent = abs(tiltDeg) > 1.5f
+        val showAdjacent = abs(tiltDeg) > 3.0f
 
         if (showAdjacent) {
             val adjacentDeg = if (tiltDeg < 0f) tiltDeg + 90f else tiltDeg - 90f
@@ -123,10 +126,11 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
 
             val save = canvas.save()
             canvas.concat(faceMatrix)
-            seamPaint.alpha = (abs(sin(absTiltRad)) * 120).toInt().coerceIn(25, 115)
+            seamPaint.alpha = (abs(sin(absTiltRad)) * 110).toInt().coerceIn(20, 100)
             canvas.drawLine(left, seamY, right, seamY, seamPaint)
             canvas.restoreToCount(save)
         }
+        canvas.restoreToCount(outerSave)
     }
 
     private fun drawFacePass(
@@ -256,7 +260,7 @@ class CubeContactsAdapter(
             prismRow = CubePrismRowView(context).apply {
                 layoutParams = android.widget.AbsListView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    UiKit.dp(context, 86)
+                    UiKit.dp(context, 78)
                 )
             }
 
@@ -359,7 +363,7 @@ class CubeContactsAdapter(
                 face,
                 FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    UiKit.dp(context, 62),
+                    UiKit.dp(context, 60),
                     Gravity.CENTER
                 ).apply {
                     leftMargin = UiKit.dp(context, 4)
@@ -399,10 +403,15 @@ class CubeContactsAdapter(
             onRowTap(row)
         }
 
-        // Apply accurate initial 3D tilt immediately on bind/layout
+        // Apply accurate initial 3D tilt synchronously when measured to avoid recycled flash
         val list = (parent as? ListView) ?: attachedList
         if (list != null) {
-            prismRow.post { prismRow.updateTiltForViewport(list) }
+            if (prismRow.height > 0 && list.height > 0) {
+                prismRow.updateTiltForViewport(list)
+            } else {
+                prismRow.tiltDeg = 0f
+                prismRow.post { prismRow.updateTiltForViewport(list) }
+            }
         }
         return prismRow
     }

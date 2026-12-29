@@ -109,6 +109,11 @@ class MainActivity : Activity() {
     private lateinit var analogModeSwitch: Switch
     private lateinit var contactsCubeSwitch: Switch
     private lateinit var dialSoundsSwitch: Switch
+    private lateinit var flashIncomingSwitch: Switch
+    private lateinit var readNotificationsSwitch: Switch
+    private lateinit var readNotifRespectSilentSwitch: Switch
+    private lateinit var readNotifHideLockSwitch: Switch
+    private lateinit var readNotifAccessValue: TextView
 
     // Shared synthesized keypad sounds (both dialpad styles). Created on
     // first use, released in onDestroy.
@@ -117,6 +122,7 @@ class MainActivity : Activity() {
         dialSoundPlayerRef ?: DialSoundPlayer(this) { prefs.dialSoundsEnabled }
             .also { dialSoundPlayerRef = it }
     private lateinit var dialpadColumn: LinearLayout
+    private lateinit var dialpadPillsZone: LinearLayout
     private lateinit var dialpadCallRow: LinearLayout
     private lateinit var classicKeypadView: LinearLayout
     private lateinit var rotaryDialContainer: LinearLayout
@@ -185,6 +191,8 @@ class MainActivity : Activity() {
     private var contactsAnimatedOnce = false
     private lateinit var contactsSourceChips: LinearLayout
     private val contactsSourceChipViews = mutableMapOf<ContactSource?, TextView>()
+    private lateinit var contactsFavoritesChip: TextView
+    private var contactsFavoritesOnly = false
     private var contactsSourceFilter: ContactSource? = null
     private var allContacts: List<ContactRow> = emptyList()
     private var contactsLoading = false
@@ -197,8 +205,14 @@ class MainActivity : Activity() {
     private lateinit var contactDetailSource: TextView
     private lateinit var contactDetailBlockIcon: ImageView
     private lateinit var contactDetailBlockLabel: TextView
+    private lateinit var contactDetailFavIcon: ImageView
+    private lateinit var contactDetailFavLabel: TextView
+    private lateinit var contactDetailSpeedLabel: TextView
+    private lateinit var contactDetailNoteText: TextView
+    private lateinit var contactDetailNoteAction: TextView
     private var contactDetailIsBlocked = false
     private var contactDetailRow: ContactRow? = null
+    private lateinit var dailyStore: DailyCallStore
 
     // Runtime state
     private var sims: List<SimAccount> = emptyList()
@@ -257,6 +271,7 @@ class MainActivity : Activity() {
         UiKit.enableEdgeToEdge(window)
         CallSession.bind(this)
         prefs = DialPrefs(this)
+        dailyStore = DailyCallStore(this)
         setContentView(buildShell())
         getSystemService(ClipboardManager::class.java)
             ?.addPrimaryClipChangedListener(clipboardListener)
@@ -311,7 +326,22 @@ class MainActivity : Activity() {
         if (::dialSoundsSwitch.isInitialized) {
             dialSoundsSwitch.isChecked = prefs.dialSoundsEnabled
         }
+        if (::flashIncomingSwitch.isInitialized) {
+            flashIncomingSwitch.isChecked = prefs.flashOnIncomingCall
+        }
+        if (::readNotificationsSwitch.isInitialized) {
+            readNotificationsSwitch.isChecked = prefs.readNotificationsEnabled
+        }
+        if (::readNotifRespectSilentSwitch.isInitialized) {
+            readNotifRespectSilentSwitch.isChecked = prefs.readNotificationsRespectSilent
+        }
+        if (::readNotifHideLockSwitch.isInitialized) {
+            readNotifHideLockSwitch.isChecked = prefs.readNotificationsHideOnLockScreen
+        }
         suppressSwitchCallbacks = false
+        if (::readNotifAccessValue.isInitialized) {
+            refreshReadNotifAccessLabel()
+        }
         if (::announceCallerValue.isInitialized) {
             announceCallerValue.text = MainDialogs.announceModeLabel(prefs.announceCallerMode)
         }
@@ -398,6 +428,16 @@ class MainActivity : Activity() {
 
     private fun handleDialIntent(intent: Intent?) {
         if (intent == null) return
+        when (intent.action) {
+            AppShortcuts.ACTION_OPEN_MESSAGES -> {
+                showTab(TAB_MESSAGES)
+                return
+            }
+            AppShortcuts.ACTION_OPEN_RECORDINGS -> {
+                showTab(TAB_RECORDINGS)
+                return
+            }
+        }
         val action = intent.action ?: return
         if (action != Intent.ACTION_DIAL) return
         val data = intent.data ?: return
@@ -890,6 +930,7 @@ class MainActivity : Activity() {
         val pillsZone = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
+        dialpadPillsZone = pillsZone
         column.addView(
             pillsZone,
             LinearLayout.LayoutParams(
@@ -1168,13 +1209,31 @@ class MainActivity : Activity() {
                         appendDigit(digit)
                     }
                     setOnLongClickListener {
-                        if (digit == "0") {
-                            UiKit.tapHaptic(it)
-                            dialSoundPlayer().playKeyTone('+')
-                            appendDigit("+")
-                            true
-                        } else {
-                            false
+                        when {
+                            digit == "0" -> {
+                                UiKit.tapHaptic(it)
+                                dialSoundPlayer().playKeyTone('+')
+                                appendDigit("+")
+                                true
+                            }
+                            digit in DailyCallStore.SPEED_DIAL_DIGITS -> {
+                                UiKit.tapHaptic(it)
+                                val entry = dailyStore.getSpeedDial(digit)
+                                if (entry != null) {
+                                    showFeedback(TelecomHelper.placeCall(this@MainActivity, entry.number, selectedSim))
+                                } else {
+                                    MainDialogs.showAssignSpeedDialDialog(
+                                        activity = this@MainActivity,
+                                        digit = digit,
+                                        store = dailyStore,
+                                        contacts = allContacts,
+                                        onUpdated = { filterContacts() },
+                                        onMessage = { msg -> showFeedback(msg) }
+                                    )
+                                }
+                                true
+                            }
+                            else -> false
                         }
                     }
                 }
@@ -1464,17 +1523,26 @@ class MainActivity : Activity() {
             dialpadCallRow.visibility = if (analog) View.GONE else View.VISIBLE
         }
         if (::dialpadColumn.isInitialized) {
-            val side = if (analog) dp(6) else dp(18)
-            val bottom = if (analog) dp(4) else dp(10)
-            dialpadColumn.setPadding(side, dp(6), side, bottom)
+            val side = if (analog) dp(2) else dp(18)
+            val top = if (analog) dp(2) else dp(6)
+            val bottom = if (analog) dp(2) else dp(10)
+            dialpadColumn.setPadding(side, top, side, bottom)
+        }
+        if (::numberInput.isInitialized) {
+            (numberInput.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.height = dp(if (analog) 52 else 64)
+                numberInput.layoutParams = lp
+            }
+            numberInput.textSize = if (analog) 30f else 34f
         }
         if (::simButton.isInitialized) {
             (simButton.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.topMargin = if (analog) dp(2) else dp(4)
-                lp.bottomMargin = if (analog) dp(4) else dp(12)
+                lp.bottomMargin = if (analog) dp(2) else dp(12)
                 simButton.layoutParams = lp
             }
         }
+        updateDialpadPillsZoneLayout()
         if (analog) {
             dialSoundPlayer().warmup()
         } else if (::rotaryDialView.isInitialized) {
@@ -1483,6 +1551,40 @@ class MainActivity : Activity() {
         if (::rotaryDialView.isInitialized && ::numberInput.isInitialized) {
             val sanitized = NumberSanitizer.sanitize(numberInput.text.toString())
             rotaryDialView.setCallReady(NumberSanitizer.isDialable(sanitized))
+        }
+    }
+
+    /**
+     * In Analog rotary mode, collapse the empty suggestions strip so the rotary
+     * wheel gets the full screen width/height instead of looking tiny beneath
+     * a 112dp blank void. Classic mode keeps the fixed reserved height.
+     */
+    private fun updateDialpadPillsZoneLayout() {
+        if (!::dialpadPillsZone.isInitialized) return
+        val analog = prefs.dialStyleAnalog
+        val anyVisible = (::clipboardPill.isInitialized && clipboardPill.visibility == View.VISIBLE) ||
+            (::dialpadMatchPill.isInitialized && dialpadMatchPill.visibility == View.VISIBLE) ||
+            (::dialpadSaveContactPill.isInitialized && dialpadSaveContactPill.visibility == View.VISIBLE)
+        val lp = dialpadPillsZone.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (analog) {
+            val targetH = ViewGroup.LayoutParams.WRAP_CONTENT
+            val targetVis = if (anyVisible) View.VISIBLE else View.GONE
+            if (lp.height != targetH) {
+                lp.height = targetH
+                dialpadPillsZone.layoutParams = lp
+            }
+            if (dialpadPillsZone.visibility != targetVis) {
+                dialpadPillsZone.visibility = targetVis
+            }
+        } else {
+            val targetH = dp(DialpadFit.SUGGESTIONS_ZONE_DP.toInt())
+            if (lp.height != targetH) {
+                lp.height = targetH
+                dialpadPillsZone.layoutParams = lp
+            }
+            if (dialpadPillsZone.visibility != View.VISIBLE) {
+                dialpadPillsZone.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -1498,6 +1600,7 @@ class MainActivity : Activity() {
 
     private fun hideClipboardPill() {
         if (::clipboardPill.isInitialized) clipboardPill.visibility = View.GONE
+        updateDialpadPillsZoneLayout()
     }
 
     /**
@@ -1535,6 +1638,7 @@ class MainActivity : Activity() {
         clipboardCandidate = candidate
         clipboardPillText.text = "رقم في الحافظة: $candidate — اضغط للصق"
         clipboardPill.visibility = View.VISIBLE
+        updateDialpadPillsZoneLayout()
     }
 
     private fun pasteClipboardCandidate() {
@@ -1565,8 +1669,10 @@ class MainActivity : Activity() {
         ) {
             matchedContactRow = null
             dialpadMatchPill.visibility = View.GONE
+            updateDialpadPillsZoneLayout()
             return
         }
+        updateDialpadPillsZoneLayout()
         val task = Runnable {
             bgExecutor.execute {
                 val snapshot = if (allContacts.isNotEmpty()) allContacts else queryContacts().also { loaded ->
@@ -1604,6 +1710,7 @@ class MainActivity : Activity() {
                             dialpadMatchPill.visibility = View.GONE
                         }
                     }
+                    updateDialpadPillsZoneLayout()
                 }
             }
         }
@@ -1650,6 +1757,22 @@ class MainActivity : Activity() {
                 marginStart = dp(10)
             }
         )
+        val pinRecBtn = ImageButton(this).apply {
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_share, color(R.color.accent), 20)
+            )
+            background = UiKit.rippleOval(this@MainActivity, color(R.color.accent_container), color(R.color.accent_ripple))
+            contentDescription = "إضافة اختصار التسجيلات للشاشة الرئيسية"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                showFeedback(AppShortcuts.pinRecordingsShortcut(this@MainActivity))
+            }
+        }
+        headRow.addView(pinRecBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         column.addView(headRow)
 
         // Compact local storage management card
@@ -2039,7 +2162,164 @@ class MainActivity : Activity() {
         }
         clipboardSuggestionSwitch = clipSw
         callsCard.addView(clipRow)
+        callsCard.addView(SettingsUi.divider(this))
+
+        val (flashRow, flashSw) = SettingsUi.toggleRow(
+            this,
+            R.drawable.ic_flash, R.color.warning_amber, R.color.warning_container,
+            "فلاش الكاميرا عند المكالمات الواردة",
+            "وميض الفلاش أثناء الرنين (يحترم الوضع الهادئ)",
+            prefs.flashOnIncomingCall
+        ) { sw, checked ->
+            if (suppressSwitchCallbacks) return@toggleRow
+            if (checked && !CallFlashController.hasFlash(this@MainActivity)) {
+                suppressSwitchCallbacks = true
+                sw.isChecked = false
+                suppressSwitchCallbacks = false
+                showFeedback("لا يوجد فلاش كاميرا متاح على هذا الجهاز.")
+                return@toggleRow
+            }
+            prefs.flashOnIncomingCall = checked
+            if (checked) {
+                CallFlashController.testFlash(this@MainActivity)
+                showFeedback("تم تفعيل فلاش المكالمات الواردة (تمت تجربة الوميض).")
+            } else {
+                CallFlashController.stop()
+                showFeedback("تم إيقاف فلاش المكالمات الواردة.")
+            }
+        }
+        flashIncomingSwitch = flashSw
+        callsCard.addView(flashRow)
+        callsCard.addView(SettingsUi.divider(this))
+        callsCard.addView(
+            SettingsUi.actionRow(
+                this,
+                R.drawable.ic_star, R.color.warning_amber, R.color.warning_container,
+                "المفضلة والاتصال السريع (2 - 9)",
+                "اضغط مطوّلًا على أرقام 2 إلى 9 في اللوحة للاتصال الفوري"
+            ) {
+                MainDialogs.showSpeedDialManagerDialog(
+                    activity = this,
+                    store = dailyStore,
+                    contacts = allContacts,
+                    onCall = { num ->
+                        showFeedback(TelecomHelper.placeCall(this, num, selectedSim))
+                    },
+                    onChanged = { filterContacts() },
+                    onMessage = { showFeedback(it) }
+                )
+            }.root
+        )
         column.addView(callsCard)
+
+        // ── Category: Notification Reader ───────────────────────────────
+        column.addView(SettingsUi.categoryLabel(this, "نطق الإشعارات"))
+        val notifReaderCard = SettingsUi.card(this)
+        val (readNotifRow, readNotifSw) = SettingsUi.toggleRow(
+            this,
+            R.drawable.ic_volume_up, R.color.accent, R.color.accent_container,
+            "نطق الإشعارات الواردة تلقائيًا",
+            "يقرأ إشعارات التطبيقات بصوت مصري واضح عند وصولها",
+            prefs.readNotificationsEnabled
+        ) { _, checked ->
+            if (suppressSwitchCallbacks) return@toggleRow
+            prefs.readNotificationsEnabled = checked
+            refreshReadNotifAccessLabel()
+            if (checked && !NotificationReaderService.isListenerEnabled(this@MainActivity)) {
+                NotificationReaderService.openListenerSettings(this@MainActivity)
+                showFeedback("فعّل «قارئ إشعارات نداء» من القائمة ليبدأ النطق.")
+            } else {
+                showFeedback(
+                    if (checked) "تم تفعيل نطق الإشعارات الواردة."
+                    else "تم إيقاف نطق الإشعارات الواردة."
+                )
+            }
+        }
+        readNotificationsSwitch = readNotifSw
+        notifReaderCard.addView(readNotifRow)
+        notifReaderCard.addView(SettingsUi.divider(this))
+
+        val readNotifAccessRow = SettingsUi.actionRow(
+            this,
+            R.drawable.ic_shield, R.color.accent, R.color.accent_container,
+            "صلاحية قراءة الإشعارات",
+            "",
+            trailingActionIconRes = R.drawable.ic_volume_up,
+            trailingActionDesc = "تجربة نطق الإشعارات",
+            onTrailingClick = {
+                NotificationReaderService.speakTestPhrase(this@MainActivity)
+                showFeedback("جارٍ تجربة نطق إشعار تجريبي…")
+            }
+        ) {
+            if (!NotificationReaderService.openListenerSettings(this@MainActivity)) {
+                showFeedback("افتح إعدادات الجهاز → الوصول إلى الإشعارات وفعّل «قارئ إشعارات نداء».")
+            }
+        }
+        readNotifAccessValue = readNotifAccessRow.subtitle
+        notifReaderCard.addView(readNotifAccessRow.root)
+        refreshReadNotifAccessLabel()
+        notifReaderCard.addView(SettingsUi.divider(this))
+
+        val (readSilentRow, readSilentSw) = SettingsUi.toggleRow(
+            this,
+            R.drawable.ic_volume_off, R.color.accent, R.color.accent_container,
+            "احترام الوضع الصامت والاهتزاز",
+            "يقرأ بالسماعات فقط عندما يكون الهاتف صامتًا",
+            prefs.readNotificationsRespectSilent
+        ) { _, checked ->
+            if (suppressSwitchCallbacks) return@toggleRow
+            prefs.readNotificationsRespectSilent = checked
+            showFeedback(
+                if (checked) "سيحترم قارئ الإشعارات الوضع الصامت والاهتزاز."
+                else "سيقرأ الإشعارات حتى في الوضع الصامت."
+            )
+        }
+        readNotifRespectSilentSwitch = readSilentSw
+        notifReaderCard.addView(readSilentRow)
+        notifReaderCard.addView(SettingsUi.divider(this))
+
+        val (readLockRow, readLockSw) = SettingsUi.toggleRow(
+            this,
+            R.drawable.ic_lock, R.color.warning_amber, R.color.warning_container,
+            "إخفاء المحتوى على شاشة القفل",
+            "يذكر اسم التطبيق فقط دون قراءة نص الرسالة عند القفل",
+            prefs.readNotificationsHideOnLockScreen
+        ) { _, checked ->
+            if (suppressSwitchCallbacks) return@toggleRow
+            prefs.readNotificationsHideOnLockScreen = checked
+            showFeedback(
+                if (checked) "سيُخفى نص الإشعارات أثناء قفل الشاشة لحماية الخصوصية."
+                else "سيُقرأ محتوى الإشعارات حتى مع قفل الشاشة."
+            )
+        }
+        readNotifHideLockSwitch = readLockSw
+        notifReaderCard.addView(readLockRow)
+        column.addView(notifReaderCard)
+
+        // ── Category: Home Screen Shortcuts ─────────────────────────────
+        column.addView(SettingsUi.categoryLabel(this, "اختصارات الشاشة الرئيسية"))
+        val shortcutsCard = SettingsUi.card(this)
+        val pinMessagesRow = SettingsUi.actionRow(
+            this,
+            R.drawable.ic_message, R.color.accent, R.color.accent_container,
+            "إضافة اختصار «الرسائل» للشاشة الرئيسية",
+            "يفتح تاب الرسائل مباشرة من الشاشة الرئيسية"
+        ) {
+            showFeedback(AppShortcuts.pinMessagesShortcut(this@MainActivity))
+        }
+        shortcutsCard.addView(pinMessagesRow.root)
+        shortcutsCard.addView(SettingsUi.divider(this))
+
+        val pinRecordingsRow = SettingsUi.actionRow(
+            this,
+            R.drawable.ic_tab_recordings, R.color.call_red, R.color.call_red_container,
+            "إضافة اختصار «تسجيلات المكالمات» للشاشة الرئيسية",
+            "يفتح قائمة التسجيلات مباشرة بضغطة واحدة"
+        ) {
+            showFeedback(AppShortcuts.pinRecordingsShortcut(this@MainActivity))
+        }
+        shortcutsCard.addView(pinRecordingsRow.root)
+        column.addView(shortcutsCard)
 
         // ── Category: Call Recording ────────────────────────────────────
         column.addView(SettingsUi.categoryLabel(this, "تسجيل المكالمات"))
@@ -2220,11 +2500,17 @@ class MainActivity : Activity() {
                 "إدارة الأرقام المحظورة",
                 "قائمة الحظر الرسمية في النظام"
             ) {
+                val contactNames = allContacts.associate {
+                    DailyCallStore.normalizeKey(it.number) to it.name
+                }
+                val recentCandidates = allRecentRows.map { it.number to it.name }
                 MainDialogs.showBlockedNumbersDialog(
                     activity = this,
                     bgExecutor = bgExecutor,
                     onChanged = { if (activeTab == TAB_RECENTS || allRecentRows.isNotEmpty()) loadRecents() },
-                    onMessage = { showFeedback(it) }
+                    onMessage = { showFeedback(it) },
+                    recentCandidates = recentCandidates,
+                    contactNames = contactNames
                 )
             }.root
         )
@@ -2503,10 +2789,12 @@ class MainActivity : Activity() {
         activePlayButton = null
         activePlayProgress = null
 
+        val recordingNotes = dailyStore.allRecordingNotes()
         val filtered = items.filter { rec ->
             val cachedName = recordingMetaCache
                 .get("${rec.key}|${rec.lastModifiedMillis}|${rec.sizeBytes}")?.first
-            CallRecorder.matchesRecordingSearch(rec, cachedName, recordingsSearchQuery)
+            CallRecorder.matchesRecordingSearch(rec, cachedName, recordingsSearchQuery) ||
+                DailyCallStore.matchesQuery(recordingNotes[rec.key], recordingsSearchQuery)
         }
         recordingsTabHeader.text = when {
             items.isEmpty() -> "التسجيلات"
@@ -2580,6 +2868,26 @@ class MainActivity : Activity() {
             }
             row.addView(titleView)
             row.addView(metaView)
+            val recNote = recordingNotes[rec.key]
+            val recNotePreview = DailyCallStore.formatNotePreview(recNote)
+            if (!recNotePreview.isNullOrBlank()) {
+                row.addView(
+                    TextView(this).apply {
+                        text = recNotePreview
+                        textSize = 12f
+                        typeface = UiKit.arabic(this@MainActivity, bold = false)
+                        setTextColor(color(R.color.accent))
+                        background = UiKit.rounded(this@MainActivity, color(R.color.accent_container), 8f)
+                        setPadding(dp(8), dp(3), dp(8), dp(3))
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(4) }
+                )
+            }
             if (rec.isLegacyExternal) {
                 row.addView(TextView(this).apply {
                     text = "⚠ تخزين خارجي قديم — غير مشفّر"
@@ -2711,17 +3019,57 @@ class MainActivity : Activity() {
                 }
             }
 
+            val noteBtn = ImageButton(this).apply {
+                minimumWidth = dp(48)
+                minimumHeight = dp(48)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                contentDescription = "ملاحظات ووسوم التسجيل"
+                setImageDrawable(
+                    UiKit.tintedIcon(
+                        this@MainActivity,
+                        R.drawable.ic_info,
+                        color(if (recNote != null && !recNote.isEmpty) R.color.warning_amber else R.color.accent),
+                        20
+                    )
+                )
+                background = UiKit.rippleOval(
+                    this@MainActivity,
+                    color(if (recNote != null && !recNote.isEmpty) R.color.warning_container else R.color.surface_variant),
+                    color(R.color.accent_ripple)
+                )
+                UiMotion.pressFeedback(this)
+                setOnClickListener {
+                    UiKit.tapHaptic(it)
+                    MainDialogs.showNoteAndTagsDialog(
+                        activity = this@MainActivity,
+                        title = "ملاحظات ووسوم التسجيل",
+                        current = dailyStore.getRecordingNote(rec.key),
+                        onSave = { note, tags ->
+                            dailyStore.setRecordingNote(rec.key, note, tags)
+                            showFeedback(
+                                if (note.isBlank() && tags.isEmpty()) "تم مسح ملاحظة التسجيل."
+                                else "تم حفظ ملاحظة التسجيل محليًا."
+                            )
+                            renderRecordings(items)
+                        }
+                    )
+                }
+            }
             buttons.addView(
                 playBtn,
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) }
+            )
+            buttons.addView(
+                noteBtn,
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) }
             )
             buttons.addView(
                 shareBtn,
-                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) }
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) }
             )
             buttons.addView(
                 renameBtn,
-                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) }
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) }
             )
             buttons.addView(
                 deleteBtn,
@@ -3221,8 +3569,38 @@ class MainActivity : Activity() {
 
         recentsAdapter = RecentAdapter(
             context = this,
-            onRowTap = { _, sanitized ->
-                if (NumberSanitizer.isDialable(sanitized)) {
+            onRowTap = { row, sanitized ->
+                if (row.repeatCount > 1) {
+                    MainDialogs.showGroupedCallsDialog(
+                        activity = this,
+                        grouped = row,
+                        sanitized = sanitized,
+                        onCall = {
+                            if (NumberSanitizer.isDialable(sanitized)) {
+                                showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim))
+                            }
+                        },
+                        onOpenActions = {
+                            MainDialogs.showRecentActionsDialog(
+                                activity = this,
+                                row = row,
+                                sanitized = sanitized,
+                                bgExecutor = bgExecutor,
+                                onCall = { showFeedback(TelecomHelper.placeCall(this, sanitized, selectedSim)) },
+                                onCopy = {
+                                    val clipboard = getSystemService(ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("رقم الهاتف", row.number))
+                                    showFeedback("تم نسخ الرقم.")
+                                },
+                                onSaveContact = {
+                                    MainDialogs.openAddContact(this, sanitized) { showFeedback(it) }
+                                },
+                                onBlockChanged = { loadRecents() },
+                                onMessage = { showFeedback(it) }
+                            )
+                        }
+                    )
+                } else if (NumberSanitizer.isDialable(sanitized)) {
                     numberInput.setText(sanitized)
                     numberInput.setSelection(numberInput.text.length)
                     showTab(TAB_DIALPAD)
@@ -3299,10 +3677,11 @@ class MainActivity : Activity() {
         } else {
             allRecentRows
         }
+        val grouped = RecentGrouping.groupConsecutive(byType) { normalizePhone(it) }
         val filtered = if (query.isEmpty()) {
-            byType
+            grouped
         } else {
-            byType.filter { T9Search.matchesText(it.name.orEmpty(), it.number, query) }
+            grouped.filter { T9Search.matchesText(it.name.orEmpty(), it.number, query) }
         }
         if (filtered.isEmpty()) {
             recentsList.visibility = View.GONE
@@ -3455,8 +3834,8 @@ class MainActivity : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             setPadding(dp(16), dp(10), dp(16), dp(4))
         }
 
@@ -3529,13 +3908,61 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(10) }
         )
 
-        // Source filter chips: All / Google / device-local / SIM / other
+        // Source filter chips: All / Favorites / Google / device-local / SIM / other
         contactsSourceChips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        val chipDefs: List<Pair<ContactSource?, String>> = listOf(
-            null to "الكل",
+        val allChip = TextView(this).apply {
+            text = "الكل"
+            textSize = 12.5f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            contentDescription = "فلترة جهات الاتصال: الكل"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                contactsFavoritesOnly = false
+                contactsSourceFilter = null
+                refreshContactSourceChips()
+                filterContacts()
+            }
+        }
+        contactsSourceChipViews[null] = allChip
+        contactsSourceChips.addView(
+            allChip,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        )
+        contactsFavoritesChip = TextView(this).apply {
+            text = "المفضلة ★"
+            textSize = 12.5f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            contentDescription = "عرض جهات الاتصال المفضلة فقط"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                contactsFavoritesOnly = !contactsFavoritesOnly
+                if (contactsFavoritesOnly) contactsSourceFilter = null
+                refreshContactSourceChips()
+                filterContacts()
+            }
+        }
+        contactsSourceChips.addView(
+            contactsFavoritesChip,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        )
+        val chipDefs: List<Pair<ContactSource, String>> = listOf(
             ContactSource.GOOGLE to "Google",
             ContactSource.LOCAL to "محلي",
             ContactSource.SIM to "SIM",
@@ -3553,6 +3980,7 @@ class MainActivity : Activity() {
                 UiMotion.pressFeedback(this)
                 setOnClickListener {
                     UiKit.tapHaptic(it)
+                    contactsFavoritesOnly = false
                     contactsSourceFilter = source
                     refreshContactSourceChips()
                     filterContacts()
@@ -3625,9 +4053,10 @@ class MainActivity : Activity() {
             divider = null
             dividerHeight = 0
             clipToPadding = false
-            clipChildren = false
+            clipChildren = true
+            overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
-            setPadding(0, dp(32), 0, dp(96))
+            setPadding(0, dp(8), 0, dp(92))
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             adapter = contactsCubeAdapter
             setOnScrollListener(object : AbsListView.OnScrollListener {
@@ -3638,10 +4067,6 @@ class MainActivity : Activity() {
                     totalItemCount: Int
                 ) {
                     contactsCubeAdapter.refreshVisibleTilts(this@apply)
-                    val firstChild = getChildAt(0)
-                    val itemHeight = firstChild?.height ?: dp(86)
-                    val scrolled = firstVisibleItem * itemHeight - (firstChild?.top ?: 0)
-                    shrinkTitle(scrolled)
                 }
 
                 override fun onScrollStateChanged(view: AbsListView?, state: Int) {
@@ -3666,7 +4091,7 @@ class MainActivity : Activity() {
             onLetterSelected = { letter, position ->
                 contactsCubeBubble.text = letter
                 contactsCubeBubble.visibility = View.VISIBLE
-                contactsCubeList.setSelectionFromTop(position, (contactsCubeList.height / 2) - dp(43))
+                contactsCubeList.setSelectionFromTop(position, (contactsCubeList.height / 2) - dp(39))
                 contactsCubeList.post { contactsCubeAdapter.refreshVisibleTilts(contactsCubeList) }
             },
             onScrubEnd = {
@@ -3678,8 +4103,10 @@ class MainActivity : Activity() {
 
         contactsCubeContainer = FrameLayout(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
+            outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+            clipToOutline = true
             visibility = View.GONE
         }
         contactsCubeContainer.addView(
@@ -3696,8 +4123,8 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.RIGHT or Gravity.CENTER_VERTICAL
             ).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(76)
+                topMargin = dp(4)
+                bottomMargin = dp(78)
                 rightMargin = dp(2)
             }
         )
@@ -3852,7 +4279,8 @@ class MainActivity : Activity() {
                     ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
                     ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                     ContactsContract.CommonDataKinds.Phone.TYPE,
-                    ContactsContract.CommonDataKinds.Phone.LABEL
+                    ContactsContract.CommonDataKinds.Phone.LABEL,
+                    ContactsContract.CommonDataKinds.Phone.STARRED
                 ),
                 null,
                 null,
@@ -3868,6 +4296,7 @@ class MainActivity : Activity() {
                             resources, type, cursor.stringOrNull(5)
                         )
                     }
+                    val isStarred = !cursor.isNull(6) && cursor.getInt(6) != 0
                     val account = accountsByContactId[contactId]
                     rows.add(
                         ContactRow(
@@ -3877,7 +4306,8 @@ class MainActivity : Activity() {
                             contactId = contactId,
                             source = account?.source ?: ContactSource.UNKNOWN,
                             accountName = account?.accountName,
-                            typeLabel = typeLabel?.toString()
+                            typeLabel = typeLabel?.toString(),
+                            isStarred = isStarred
                         )
                     )
                 }
@@ -3902,7 +4332,7 @@ class MainActivity : Activity() {
     private fun refreshContactSourceChips() {
         if (!::contactsSourceChips.isInitialized) return
         contactsSourceChipViews.forEach { (source, chip) ->
-            val active = contactsSourceFilter == source
+            val active = !contactsFavoritesOnly && contactsSourceFilter == source
             chip.background = UiKit.rounded(
                 this,
                 color(if (active) R.color.accent_container else R.color.surface_elevated),
@@ -3915,32 +4345,60 @@ class MainActivity : Activity() {
             )
             chip.typeface = UiKit.arabic(this, bold = active)
         }
+        if (::contactsFavoritesChip.isInitialized) {
+            val active = contactsFavoritesOnly
+            contactsFavoritesChip.background = UiKit.rounded(
+                this,
+                color(if (active) R.color.warning_container else R.color.surface_elevated),
+                16f,
+                color(if (active) R.color.warning_amber else R.color.stroke_subtle),
+                1f
+            )
+            contactsFavoritesChip.setTextColor(
+                color(if (active) R.color.warning_amber else R.color.on_surface_variant)
+            )
+            contactsFavoritesChip.typeface = UiKit.arabic(this, bold = active)
+        }
     }
 
     private fun filterContacts() {
         if (!::contactsAdapter.isInitialized) return
+        val favKeys = dailyStore.favoriteKeys()
+        val speedDialByNum = dailyStore.allSpeedDials().entries.associate { (digit, entry) ->
+            DailyCallStore.normalizeKey(entry.number) to digit
+        }
+        val notesByNum = dailyStore.allContactNotes()
         val query = contactsSearch.text.toString().trim()
-        val sourceFiltered = if (contactsSourceFilter == null) {
-            allContacts
-        } else {
-            allContacts.filter { it.source == contactsSourceFilter }
+        val sourceFiltered = when {
+            contactsFavoritesOnly -> allContacts.filter { c ->
+                c.isStarred || DailyCallStore.normalizeKey(c.number) in favKeys
+            }
+            contactsSourceFilter == null -> allContacts
+            else -> allContacts.filter { it.source == contactsSourceFilter }
         }
         val filtered = if (query.isEmpty()) {
             sourceFiltered
         } else {
-            sourceFiltered.filter { T9Search.matchesText(it.name, it.number, query) }
+            sourceFiltered.filter {
+                T9Search.matchesText(it.name, it.number, query) ||
+                    DailyCallStore.matchesQuery(notesByNum[DailyCallStore.normalizeKey(it.number)], query)
+            }
         }
         if (filtered.isEmpty()) {
             contactsList.visibility = View.GONE
             if (::contactsCubeContainer.isInitialized) contactsCubeContainer.visibility = View.GONE
             contactsEmptyBox.visibility = View.VISIBLE
-            contactsEmptyTitle.text = if (allContacts.isEmpty()) "لا توجد جهات اتصال" else "لا نتائج للبحث"
-            contactsEmptyBody.text = if (allContacts.isEmpty()) {
-                "لم يتم العثور على أرقام هواتف محفوظة على الجهاز."
-            } else if (query.isEmpty() && contactsSourceFilter != null) {
-                "لا توجد جهات اتصال من «${ContactSources.label(contactsSourceFilter!!)}» على هذا الجهاز."
-            } else {
-                "جرّب البحث باسم مختلف أو جزء من الرقم."
+            contactsEmptyTitle.text = when {
+                allContacts.isEmpty() -> "لا توجد جهات اتصال"
+                contactsFavoritesOnly && query.isEmpty() -> "لا توجد مفضلات بعد"
+                else -> "لا نتائج للبحث"
+            }
+            contactsEmptyBody.text = when {
+                allContacts.isEmpty() -> "لم يتم العثور على أرقام هواتف محفوظة على الجهاز."
+                contactsFavoritesOnly && query.isEmpty() -> "افتح أي جهة اتصال واضغط «إضافة للمفضلة» لتظهر هنا."
+                query.isEmpty() && contactsSourceFilter != null ->
+                    "لا توجد جهات اتصال من «${ContactSources.label(contactsSourceFilter!!)}» على هذا الجهاز."
+                else -> "جرّب البحث باسم مختلف أو جزء من الرقم أو وسم."
             }
             if (allContacts.isEmpty()) {
                 contactsEmptyAction.text = "إضافة جهة اتصال"
@@ -3953,7 +4411,7 @@ class MainActivity : Activity() {
             }
         } else {
             contactsEmptyBox.visibility = View.GONE
-            contactsAdapter.update(filtered)
+            contactsAdapter.update(filtered, favKeys, speedDialByNum, notesByNum)
             if (::contactsCubeAdapter.isInitialized) {
                 contactsCubeAdapter.update(filtered)
                 if (::contactsCubeRail.isInitialized) {
@@ -4272,6 +4730,205 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(8) }
         )
 
+        // Favorite & Speed Dial row
+        val favSpeedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val favTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(76)
+            background = UiKit.rippleRect(
+                this@MainActivity,
+                color(R.color.surface_elevated),
+                20f,
+                color(R.color.warning_container),
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(10), dp(14), dp(10), dp(14))
+            isClickable = true
+            isFocusable = true
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                val row = contactDetailRow ?: return@setOnClickListener
+                val nowFav = dailyStore.toggleFavorite(row.number)
+                updateContactDailyMeta(row)
+                filterContacts()
+                showFeedback(if (nowFav) "تمت الإضافة للمفضلة." else "تمت الإزالة من المفضلة.")
+            }
+        }
+        contactDetailFavIcon = ImageView(this).apply {
+            setImageDrawable(
+                UiKit.tintedIcon(this@MainActivity, R.drawable.ic_star_outline, color(R.color.on_surface_variant), 22)
+            )
+        }
+        contactDetailFavLabel = TextView(this).apply {
+            text = "إضافة للمفضلة"
+            textSize = 13f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.on_surface))
+        }
+        favTile.addView(contactDetailFavIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
+        favTile.addView(
+            contactDetailFavLabel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+        favSpeedRow.addView(
+            favTile,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+        )
+
+        val speedTile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(76)
+            background = UiKit.rippleRect(
+                this@MainActivity,
+                color(R.color.surface_elevated),
+                20f,
+                color(R.color.accent_ripple),
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(10), dp(14), dp(10), dp(14))
+            isClickable = true
+            isFocusable = true
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                val row = contactDetailRow ?: return@setOnClickListener
+                MainDialogs.showSpeedDialSlotPickerForContact(
+                    activity = this@MainActivity,
+                    store = dailyStore,
+                    name = row.name,
+                    number = row.number,
+                    onUpdated = {
+                        updateContactDailyMeta(row)
+                        filterContacts()
+                    },
+                    onMessage = { showFeedback(it) }
+                )
+            }
+        }
+        speedTile.addView(
+            ImageView(this).apply {
+                setImageDrawable(UiKit.tintedIcon(this@MainActivity, R.drawable.ic_tab_keypad, color(R.color.accent), 22))
+            },
+            LinearLayout.LayoutParams(dp(22), dp(22))
+        )
+        contactDetailSpeedLabel = TextView(this).apply {
+            text = "اتصال سريع"
+            textSize = 13f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.on_surface))
+        }
+        speedTile.addView(
+            contactDetailSpeedLabel,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+        favSpeedRow.addView(
+            speedTile,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            }
+        )
+        column.addView(
+            favSpeedRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
+
+        // Local Notes & Tags card
+        val notesCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            background = UiKit.rippleRect(
+                this@MainActivity,
+                color(R.color.surface_elevated),
+                20f,
+                color(R.color.accent_ripple),
+                color(R.color.stroke_subtle),
+                1f
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+            isFocusable = true
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                val row = contactDetailRow ?: return@setOnClickListener
+                MainDialogs.showNoteAndTagsDialog(
+                    activity = this@MainActivity,
+                    title = "ملاحظات ووسوم: ${row.name}",
+                    current = dailyStore.getContactNote(row.number),
+                    onSave = { note, tags ->
+                        dailyStore.setContactNote(row.number, note, tags)
+                        updateContactDailyMeta(row)
+                        filterContacts()
+                        showFeedback(
+                            if (note.isBlank() && tags.isEmpty()) "تم مسح الملاحظة."
+                            else "تم حفظ الملاحظة محليًا على الجهاز."
+                        )
+                    }
+                )
+            }
+        }
+        val notesHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        notesHeader.addView(
+            TextView(this).apply {
+                text = "ملاحظات ووسوم محلية"
+                textSize = 13.5f
+                typeface = UiKit.arabic(this@MainActivity, bold = true)
+                setTextColor(color(R.color.on_surface))
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        contactDetailNoteAction = TextView(this).apply {
+            text = "إضافة"
+            textSize = 12.5f
+            typeface = UiKit.arabic(this@MainActivity, bold = true)
+            setTextColor(color(R.color.accent))
+        }
+        notesHeader.addView(contactDetailNoteAction)
+        notesCard.addView(notesHeader)
+        contactDetailNoteText = TextView(this).apply {
+            text = "لا توجد ملاحظات بعد — اضغط لإضافة ملاحظة أو وسم."
+            textSize = 13f
+            typeface = UiKit.arabic(this@MainActivity, bold = false)
+            setTextColor(color(R.color.on_surface_variant))
+        }
+        notesCard.addView(
+            contactDetailNoteText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+        column.addView(
+            notesCard,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
+
         // View / edit in the system contacts app row
         val systemRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4365,6 +5022,7 @@ class MainActivity : Activity() {
         contactDetailAvatar.background = UiKit.avatarGradient(this, row.name)
         contactDetailAvatar.text = UiKit.avatarInitial(row.name)
         UiKit.loadPhoto(this, row.photoUri, contactDetailPhoto, contactDetailAvatar)
+        updateContactDailyMeta(row)
         updateContactBlockState(false)
         bgExecutor.execute {
             val blocked = BlockedNumbersHelper.canBlock(this) &&
@@ -4375,6 +5033,41 @@ class MainActivity : Activity() {
             }
         }
         showTab(TAB_CONTACT_DETAIL)
+    }
+
+    private fun updateContactDailyMeta(row: ContactRow) {
+        if (::contactDetailFavIcon.isInitialized && ::contactDetailFavLabel.isInitialized) {
+            val fav = dailyStore.isFavorite(row.number)
+            contactDetailFavIcon.setImageDrawable(
+                UiKit.tintedIcon(
+                    this,
+                    if (fav) R.drawable.ic_star else R.drawable.ic_star_outline,
+                    color(if (fav) R.color.warning_amber else R.color.on_surface_variant),
+                    22
+                )
+            )
+            contactDetailFavLabel.text = if (fav) "في المفضلة" else "إضافة للمفضلة"
+            contactDetailFavLabel.setTextColor(
+                color(if (fav) R.color.warning_amber else R.color.on_surface)
+            )
+        }
+        if (::contactDetailSpeedLabel.isInitialized) {
+            val slot = dailyStore.findSpeedDialDigitForNumber(row.number)
+            contactDetailSpeedLabel.text = if (slot != null) "سريع: رقم $slot" else "اتصال سريع"
+        }
+        if (::contactDetailNoteText.isInitialized && ::contactDetailNoteAction.isInitialized) {
+            val entry = dailyStore.getContactNote(row.number)
+            val preview = DailyCallStore.formatNotePreview(entry)
+            if (preview != null) {
+                contactDetailNoteText.text = preview
+                contactDetailNoteText.setTextColor(color(R.color.on_surface))
+                contactDetailNoteAction.text = "تعديل"
+            } else {
+                contactDetailNoteText.text = "لا توجد ملاحظات بعد — اضغط لإضافة ملاحظة أو وسم."
+                contactDetailNoteText.setTextColor(color(R.color.on_surface_variant))
+                contactDetailNoteAction.text = "إضافة"
+            }
+        }
     }
 
     private fun updateContactBlockState(blocked: Boolean) {
@@ -5029,6 +5722,16 @@ class MainActivity : Activity() {
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
         ).apply { topMargin = dp(8) }
+    }
+
+    private fun refreshReadNotifAccessLabel() {
+        if (!::readNotifAccessValue.isInitialized) return
+        val enabled = NotificationReaderService.isListenerEnabled(this)
+        readNotifAccessValue.text = if (enabled) {
+            "مفعّلة ✓ — جاهز لقراءة الإشعارات"
+        } else {
+            "غير مفعّلة — اضغط لمنح صلاحية قراءة الإشعارات"
+        }
     }
 
     private fun dp(value: Int): Int = UiKit.dp(this, value)
