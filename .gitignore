@@ -16,3 +16,8 @@ signing/dialer.keystore.b64
 signing/dialer.keystore
 logs-local/
 .kotlin/
+public/assets/aistudio/
+*.m4a
+Screenshot_*.jpg
+IMG-*-WA*.jpg
+
