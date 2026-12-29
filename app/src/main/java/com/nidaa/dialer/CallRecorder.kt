@@ -739,7 +739,7 @@ object CallRecorder {
     }
 
     private class PendingStopJob(
-        val sessionId: Long,
+        val sessionId: Int,
         val mr: MediaRecorder?,
         val pcm: AudioPcmRecorder?,
         val file: File?,
@@ -852,7 +852,7 @@ object CallRecorder {
         )
     }
 
-    private fun isCurrentStopSession(sessionId: Long): Boolean = synchronized(this) {
+    private fun isCurrentStopSession(sessionId: Int): Boolean = synchronized(this) {
         !isRecording && recordingSession == sessionId
     }
 
