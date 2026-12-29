@@ -9,7 +9,7 @@
 [![Android CI](https://img.shields.io/badge/Android-API%2029%20(Android%2010)-0EA977?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0i-aui/Nidaa-Dialer/actions/workflows/android.yml)
 [![Language](https://img.shields.io/badge/Kotlin-100%25%20Views-0D5BD9?style=for-the-badge&logo=kotlin&logoColor=white)](#البنية-والتقنيات)
 [![Privacy](https://img.shields.io/badge/Network-Offline%20%2F%20No%20Internet-0D2845?style=for-the-badge)](#الأمان-والخصوصية)
-[![Version](https://img.shields.io/badge/Release-v1.9.0-3B5BDB?style=for-the-badge)](https://github.com/0i-aui/Nidaa-Dialer/releases)
+[![Version](https://img.shields.io/badge/Release-v1.9.1-3B5BDB?style=for-the-badge)](https://github.com/0i-aui/Nidaa-Dialer/releases)
 
 </div>
 

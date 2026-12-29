@@ -739,6 +739,7 @@ object CallRecorder {
     }
 
     private class PendingStopJob(
+        val sessionId: Long,
         val mr: MediaRecorder?,
         val pcm: AudioPcmRecorder?,
         val file: File?,
@@ -829,7 +830,10 @@ object CallRecorder {
         recordingContext = null
         lastRecordingMuted = wasMuted
 
+        val jobSessionId = recordingSession
+
         return PendingStopJob(
+            sessionId = jobSessionId,
             mr = mr,
             pcm = pcm,
             file = file,
@@ -848,6 +852,10 @@ object CallRecorder {
         )
     }
 
+    private fun isCurrentStopSession(sessionId: Long): Boolean = synchronized(this) {
+        !isRecording && recordingSession == sessionId
+    }
+
     private fun finalizeStopJob(job: PendingStopJob): File? {
         var stopFailed = false
         var encodedFile: File? = job.file
@@ -860,7 +868,9 @@ object CallRecorder {
                 if (job.uri != null) {
                     runCatching { job.ctx?.contentResolver?.delete(job.uri, null, null) }
                 }
-            } else if (job.shouldReleaseMode && job.capturedAudioManager != null) {
+            } else if (job.shouldReleaseMode && job.capturedAudioManager != null &&
+                !CallSession.hasActiveCalls && isCurrentStopSession(job.sessionId)
+            ) {
                 // Release comm-mode override BEFORE long AAC transcoding so the
                 // device exits call audio mode immediately on hangup.
                 runCatching { job.capturedAudioManager.mode = AudioManager.MODE_NORMAL }
@@ -893,29 +903,41 @@ object CallRecorder {
         if (job.file != null && job.file.exists() && job.file.length() == 0L) {
             job.file.delete()
         }
-        if (job.pcm == null && job.shouldReleaseMode && job.capturedAudioManager != null) {
+        if (job.pcm == null && job.shouldReleaseMode && job.capturedAudioManager != null &&
+            !CallSession.hasActiveCalls && isCurrentStopSession(job.sessionId)
+        ) {
             runCatching { job.capturedAudioManager.mode = AudioManager.MODE_NORMAL }
             val after = runCatching { job.capturedAudioManager.mode }.getOrDefault(-1)
             RecordingDiagnostics.log(RecordingDiagnostics.stopLine(after))
             CallSession.logDiagnostic("recorder comm mode released readback=$after")
         }
-        if (job.previousRoute != null) {
+        if (job.previousRoute != null && isCurrentStopSession(job.sessionId)) {
             runCatching { CallSession.setAudioRoute(job.previousRoute) }
         }
 
         if (stopFailed) {
             val msg = "تعذّر إنهاء ملف التسجيل؛ قد يكون الملف غير صالح."
-            lastError = msg
+            synchronized(this) {
+                if (recordingSession == job.sessionId) lastError = msg
+            }
             job.ctx?.let { CallNotification.postRecordingAlert(it, "خطأ في حفظ التسجيل", msg) }
         } else if (job.wasRecording && !job.hadAudio && job.elapsed >= SILENCE_WARN_MILLIS) {
             val msg = "تنبيه: تم الحفظ لكن التسجيل صامت تمامًا (صوت صفر). اختبر الملف."
-            lastError = msg
-            silenceWarning = true
+            synchronized(this) {
+                if (recordingSession == job.sessionId) {
+                    lastError = msg
+                    silenceWarning = true
+                }
+            }
             job.ctx?.let { CallNotification.postRecordingAlert(it, "التسجيل صامت تمامًا", msg) }
         } else if (job.wasRecording && job.hadSilentDownlink && job.elapsed >= SILENCE_WARN_MILLIS) {
             val msg = "تنبيه: تم الحفظ لكن قناة صوت الطرف الآخر كانت صامتة على هذا الجهاز."
-            lastError = msg
-            downlinkSilentWarning = true
+            synchronized(this) {
+                if (recordingSession == job.sessionId) {
+                    lastError = msg
+                    downlinkSilentWarning = true
+                }
+            }
             job.ctx?.let { CallNotification.postRecordingAlert(it, "صوت الطرف الآخر غير مسجّل", msg) }
         }
         if (job.wasRecording) {

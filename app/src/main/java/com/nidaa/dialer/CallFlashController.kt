@@ -109,13 +109,15 @@ object CallFlashController {
 
     fun stop() {
         val ctx: Context?
+        val wasTorchOn: Boolean
         synchronized(lock) {
             active = false
             remainingPulses = -1
             handler?.removeCallbacks(stepRunnable)
             ctx = activeContext
+            wasTorchOn = torchOn
         }
-        if (ctx != null && torchOn) {
+        if (ctx != null && wasTorchOn) {
             setTorchLocked(ctx, false)
         }
     }

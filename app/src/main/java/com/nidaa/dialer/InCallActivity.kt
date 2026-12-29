@@ -908,6 +908,7 @@ class InCallActivity : Activity() {
                     finish()
                 } else {
                     endButton.isEnabled = true
+                    endButtonLabel.text = "إنهاء"
                 }
             }
         }
@@ -1074,6 +1075,8 @@ class InCallActivity : Activity() {
             if (!isFinishing) finish()
             return
         }
+        endButton.isEnabled = true
+        endButtonLabel.text = "إنهاء"
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
         val keyguardLocked = identityHiddenByScreenOff ||

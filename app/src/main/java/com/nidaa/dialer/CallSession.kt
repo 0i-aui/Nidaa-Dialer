@@ -51,9 +51,10 @@ object CallSession {
 
     @Synchronized
     fun allCalls(): List<Call> {
+        val live = calls.filter { isLiveCallLocked(it) }
         val current = pickCurrentLocked()
-        return if (current == null) calls.toList()
-        else listOf(current) + calls.filter { it !== current }
+        return if (current == null) live
+        else listOf(current) + live.filter { it !== current }
     }
 
     @Synchronized
@@ -304,8 +305,8 @@ object CallSession {
 
     @Synchronized
     fun swapCalls() {
-        val held = calls.firstOrNull { it.state == Call.STATE_HOLDING }
-        val active = calls.firstOrNull { it.state == Call.STATE_ACTIVE }
+        val held = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_HOLDING }
+        val active = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_ACTIVE }
         try {
             if (held != null) held.unhold()
             else active?.hold()
@@ -315,8 +316,8 @@ object CallSession {
 
     @Synchronized
     fun canMergeCalls(): Boolean {
-        val active = calls.firstOrNull { it.state == Call.STATE_ACTIVE } ?: return false
-        val held = calls.firstOrNull { it.state == Call.STATE_HOLDING } ?: return false
+        val active = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_ACTIVE } ?: return false
+        val held = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_HOLDING } ?: return false
         if (active === held) return false
         return runCatching {
             active.details?.can(Call.Details.CAPABILITY_MERGE_CONFERENCE) == true ||
@@ -328,8 +329,8 @@ object CallSession {
 
     @Synchronized
     fun mergeCalls(): Boolean {
-        val active = calls.firstOrNull { it.state == Call.STATE_ACTIVE } ?: return false
-        val held = calls.firstOrNull { it.state == Call.STATE_HOLDING } ?: return false
+        val active = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_ACTIVE } ?: return false
+        val held = calls.firstOrNull { isLiveCallLocked(it) && it.state == Call.STATE_HOLDING } ?: return false
         return try {
             when {
                 active.details?.can(Call.Details.CAPABILITY_MERGE_CONFERENCE) == true -> {
@@ -474,6 +475,9 @@ object CallSession {
     }
 
     private fun dispatchSnapshot(snapshot: NotifySnapshot) {
+        if (snapshot.entries.isEmpty()) {
+            (service as? DialerInCallService)?.demoteForeground()
+        }
         snapshot.context?.let { ctx ->
             CallNotification.updateAll(ctx, snapshot.entries)
         }
