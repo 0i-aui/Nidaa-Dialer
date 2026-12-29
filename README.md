@@ -4,12 +4,12 @@
 
 # نداء — Nidaa Dialer
 
-**تطبيق اتصال متكامل وخفيف ومخصص لهاتف Realme 3 (Android 10 / Realme UI 1.0)**
+**تطبيق اتصال متكامل وخفيف لنظام Android 10**
 
 [![Android CI](https://img.shields.io/badge/Android-API%2029%20(Android%2010)-0EA977?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0i-aui/Nidaa-Dialer/actions/workflows/android.yml)
 [![Language](https://img.shields.io/badge/Kotlin-100%25%20Views-0D5BD9?style=for-the-badge&logo=kotlin&logoColor=white)](#البنية-والتقنيات)
 [![Privacy](https://img.shields.io/badge/Network-Offline%20%2F%20No%20Internet-0D2845?style=for-the-badge)](#الأمان-والخصوصية)
-[![Version](https://img.shields.io/badge/Release-v1.8.0-3B5BDB?style=for-the-badge)](https://github.com/0i-aui/Nidaa-Dialer/releases)
+[![Version](https://img.shields.io/badge/Release-v1.9.0-3B5BDB?style=for-the-badge)](https://github.com/0i-aui/Nidaa-Dialer/releases)
 
 </div>
 
@@ -17,7 +17,7 @@
 
 ## نظرة عامة
 
-**نداء** (`com.ahmedsameh.realm3dialer`) هو تطبيق هاتف واتصال افتراضي (`ROLE_DIALER`) مبني بالكامل بلغة **Kotlin** وبواجهة برمجية خفيفة (`Android Framework Views` بدون مكتبات ثقيلة)، صُمم خصيصًا ليعمل بسلاسة واستقرار على **Realme 3 (RMX1821)** بنظام **Android 10 / Realme UI 1.0**.
+**نداء** (`com.nidaa.dialer`) هو تطبيق هاتف واتصال افتراضي (`ROLE_DIALER`) مبني بالكامل بلغة **Kotlin** وبواجهة برمجية خفيفة (`Android Framework Views` بدون مكتبات ثقيلة)، صُمم ليعمل بسلاسة واستقرار على أجهزة **Android 10**.
 
 يعمل التطبيق **دون اتصال بالإنترنت تمامًا** (لا يطلب صلاحية `INTERNET`)، ولا يجمع أو يرفع أي بيانات، مع تحكم كامل في الخصوصية وتجربة المكالمات.
 
@@ -50,7 +50,7 @@
 ## الأمان والخصوصية
 
 - **لا يوجد اتصال بالإنترنت:** صلاحية `INTERNET` غير موجودة في [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) أصلًا.
-- **خصوصية شاشة القفل:** إخفاء اسم المتصل وصورته ورقمه على شاشة القفل في [`InCallActivity`](app/src/main/java/com/ahmedsameh/realm3dialer/InCallActivity.kt) و[`CallNotification`](app/src/main/java/com/ahmedsameh/realm3dialer/CallNotification.kt) حتى فتح القفل.
+- **خصوصية شاشة القفل:** إخفاء اسم المتصل وصورته ورقمه على شاشة القفل في [`InCallActivity`](app/src/main/java/com/nidaa/dialer/InCallActivity.kt) و[`CallNotification`](app/src/main/java/com/nidaa/dialer/CallNotification.kt) حتى فتح القفل.
 - **صلاحيات عند الحاجة فقط:** تُطلب صلاحيات السجل وجهات الاتصال والميكروفون والرسائل عند فتح التبويب أو استخدام الميزة فعليًا.
 - **عدم النسخ الاحتياطي السحابي:** `android:allowBackup="false"` و`android:fullBackupContent="false"` لمنع رفع بيانات التطبيق تلقائيًا.
 - **التوقيع الآمن:** مفاتيح الإصدار محفوظة في GitHub Secrets فقط (`DIALER_KEYSTORE_B64`، `DIALER_STORE_PASSWORD`، `DIALER_KEY_ALIAS`، `DIALER_KEY_PASSWORD`) ولا تُخزن في الكود المصدري.
@@ -60,7 +60,7 @@
 ## قيود معروفة على Android 10
 
 - **تسجيل الطرفين رقميًا:** يمنع Android 10 استخدام `CAPTURE_AUDIO_OUTPUT` للتطبيقات غير النظامية، لذا يلتقط التسجيل الميكروفون (أو `VOICE_RECOGNITION` مع مكبر الصوت). يوضح التطبيق مصدر الصوت الفعلي بصدق ولا يدّعي التقاط الخط المباشر إلا إذا ثبت وجود إشارة فعلية.
-- **الإصدار المستهدف:** تم تثبيت `minSdk = 29` و`targetSdk = 29` خصيصًا لتوافق سلوك الاتصال والإشعارات والتسجيل على Realme 3 / Android 10.
+- **الإصدار المستهدف:** تم تثبيت `minSdk = 29` و`targetSdk = 29` خصيصًا لتوافق سلوك الاتصال والإشعارات والتسجيل على Android 10.
 
 ---
 
@@ -82,12 +82,12 @@
 
 | المسار | الدور |
 | --- | --- |
-| [`MainActivity.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/MainActivity.kt) | الواجهة الرئيسية والتبويبات (لوحة الاتصال، الأخيرة، جهات الاتصال، التسجيلات، الرسائل، المزيد) |
-| [`InCallActivity.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/InCallActivity.kt) | شاشة المكالمة النشطة والواردة وإدارة أزرار التحكم |
-| [`DialerInCallService.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/DialerInCallService.kt) | ربط نظام Telecom وإدارة خدمة المقدمة للمكالمات |
-| [`CallSession.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/CallSession.kt) | إدارة حالة المكالمات المتعددة والصوت وحساس القرب |
-| [`CallRecorder.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/CallRecorder.kt) | محرك تسجيل المكالمات المحلي ومراقبة الإشارة |
-| [`ProximityController.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/ProximityController.kt) | التحكم في `PROXIMITY_SCREEN_OFF_WAKE_LOCK` |
-| [`CallFlashController.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/CallFlashController.kt) | التحكم في فلاش الكاميرا عند المكالمات الواردة |
-| [`NotificationReaderService.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/NotificationReaderService.kt) | خدمة قراءة الإشعارات محليًا عبر TTS |
-| [`RotaryDialView.kt`](app/src/main/java/com/ahmedsameh/realm3dialer/RotaryDialView.kt) | القرص الدوّار الكلاسيكي والفيزياء التفاعلية |
+| [`MainActivity.kt`](app/src/main/java/com/nidaa/dialer/MainActivity.kt) | الواجهة الرئيسية والتبويبات (لوحة الاتصال، الأخيرة، جهات الاتصال، التسجيلات، الرسائل، المزيد) |
+| [`InCallActivity.kt`](app/src/main/java/com/nidaa/dialer/InCallActivity.kt) | شاشة المكالمة النشطة والواردة وإدارة أزرار التحكم |
+| [`DialerInCallService.kt`](app/src/main/java/com/nidaa/dialer/DialerInCallService.kt) | ربط نظام Telecom وإدارة خدمة المقدمة للمكالمات |
+| [`CallSession.kt`](app/src/main/java/com/nidaa/dialer/CallSession.kt) | إدارة حالة المكالمات المتعددة والصوت وحساس القرب |
+| [`CallRecorder.kt`](app/src/main/java/com/nidaa/dialer/CallRecorder.kt) | محرك تسجيل المكالمات المحلي ومراقبة الإشارة |
+| [`ProximityController.kt`](app/src/main/java/com/nidaa/dialer/ProximityController.kt) | التحكم في `PROXIMITY_SCREEN_OFF_WAKE_LOCK` |
+| [`CallFlashController.kt`](app/src/main/java/com/nidaa/dialer/CallFlashController.kt) | التحكم في فلاش الكاميرا عند المكالمات الواردة |
+| [`NotificationReaderService.kt`](app/src/main/java/com/nidaa/dialer/NotificationReaderService.kt) | خدمة قراءة الإشعارات محليًا عبر TTS |
+| [`RotaryDialView.kt`](app/src/main/java/com/nidaa/dialer/RotaryDialView.kt) | القرص الدوّار الكلاسيكي والفيزياء التفاعلية |

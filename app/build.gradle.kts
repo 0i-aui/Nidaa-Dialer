@@ -8,25 +8,25 @@ plugins {
 }
 
 android {
-    namespace = "com.ahmedsameh.realm3dialer"
+    namespace = "com.nidaa.dialer"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.ahmedsameh.realm3dialer"
+        applicationId = "com.nidaa.dialer"
         // Android 10 trial target (project name unchanged). minSdk and targetSdk are both
         // pinned to API 29 for this MVP; whether raising targetSdk later
         // changes dialer/recording behavior is an explicit Cue-feasibility
         // question, so it is not changed here by assumption.
         minSdk = 29
         targetSdk = 29
-        versionCode = 23
-        versionName = "1.8.0"
+        versionCode = 24
+        versionName = "1.9.0"
     }
 
     // Dedicated signing key, rotated once after the first key and its
-    // passwords were found in repository history (Pachat seq 492-501:
-    // Ahmed retired the old key; one uninstall/reinstall follows).
+    // passwords were found in repository history (the old key was retired;
+    // one uninstall/reinstall follows).
     // The keystore itself lives in the DIALER_KEYSTORE_B64 GitHub Secret
     // (CI) so CI builds install over previous builds; its passwords are
     // likewise never tracked. Local builds may keep a git-ignored
@@ -165,7 +165,7 @@ android {
         dependsOn("verifyReleaseSigning")
     }
 
-    // This is a sideloaded Android 10 / Realme UI 1 build, not a Play Store
+    // This is a sideloaded Android 10 build, not a Play Store
     // upload. Keep targetSdk 29 intentional without failing release lint on
     // Play-policy-only expiry guidance.
     lint {

@@ -7,9 +7,9 @@
         android:shortcutShortLabel="@string/shortcut_messages_short"
         android:shortcutLongLabel="@string/shortcut_messages_long">
         <intent
-            android:action="com.ahmedsameh.realm3dialer.action.OPEN_MESSAGES"
-            android:targetPackage="com.ahmedsameh.realm3dialer"
-            android:targetClass="com.ahmedsameh.realm3dialer.MainActivity" />
+            android:action="com.nidaa.dialer.action.OPEN_MESSAGES"
+            android:targetPackage="com.nidaa.dialer"
+            android:targetClass="com.nidaa.dialer.MainActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="shortcut_recordings"
@@ -18,8 +18,8 @@
         android:shortcutShortLabel="@string/shortcut_recordings_short"
         android:shortcutLongLabel="@string/shortcut_recordings_long">
         <intent
-            android:action="com.ahmedsameh.realm3dialer.action.OPEN_RECORDINGS"
-            android:targetPackage="com.ahmedsameh.realm3dialer"
-            android:targetClass="com.ahmedsameh.realm3dialer.MainActivity" />
+            android:action="com.nidaa.dialer.action.OPEN_RECORDINGS"
+            android:targetPackage="com.nidaa.dialer"
+            android:targetClass="com.nidaa.dialer.MainActivity" />
     </shortcut>
 </shortcuts>
