@@ -25,10 +25,10 @@ import java.io.File
  */
 object SettingsUi {
 
-    const val GITHUB_REPO_URL = "https://github.com/0i-aui/Realme3-Dialer"
-    const val GITHUB_RELEASES_URL = "https://github.com/0i-aui/Realme3-Dialer/releases"
-    const val GITHUB_V140_RELEASE_URL = "https://github.com/0i-aui/Realme3-Dialer/releases/tag/v1.4.0"
-    const val GITHUB_DISPLAY = "github.com/0i-aui/Realme3-Dialer"
+    const val GITHUB_REPO_URL = "https://github.com/0i-aui/Nidaa-Dialer"
+    const val GITHUB_RELEASES_URL = "https://github.com/0i-aui/Nidaa-Dialer/releases"
+    const val GITHUB_V140_RELEASE_URL = "https://github.com/0i-aui/Nidaa-Dialer/releases/tag/v1.4.0"
+    const val GITHUB_DISPLAY = "github.com/0i-aui/Nidaa-Dialer"
 
     /** Pure URL validator: permits only well-formed https URLs with a non-empty host. */
     internal fun isSafeExternalUrl(rawUrl: String): Boolean {

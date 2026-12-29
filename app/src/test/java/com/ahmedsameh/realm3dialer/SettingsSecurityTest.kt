@@ -15,12 +15,12 @@ class SettingsSecurityTest {
     fun safeExternalUrl_acceptsExpectedHttpsUrls() {
         assertTrue(SettingsUi.isSafeExternalUrl(SettingsUi.GITHUB_REPO_URL))
         assertTrue(SettingsUi.isSafeExternalUrl(SettingsUi.GITHUB_RELEASES_URL))
-        assertTrue(SettingsUi.isSafeExternalUrl("HTTPS://github.com/0i-aui/Realme3-Dialer?tab=readme"))
+        assertTrue(SettingsUi.isSafeExternalUrl("HTTPS://github.com/0i-aui/Nidaa-Dialer?tab=readme"))
     }
 
     @Test
     fun safeExternalUrl_rejectsUnsafeOrMalformedUrls() {
-        assertFalse(SettingsUi.isSafeExternalUrl("http://github.com/0i-aui/Realme3-Dialer"))
+        assertFalse(SettingsUi.isSafeExternalUrl("http://github.com/0i-aui/Nidaa-Dialer"))
         assertFalse(SettingsUi.isSafeExternalUrl("javascript:alert(1)"))
         assertFalse(SettingsUi.isSafeExternalUrl("file:///etc/passwd"))
         assertFalse(SettingsUi.isSafeExternalUrl("content://com.android.contacts/contacts"))
