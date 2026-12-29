@@ -3,9 +3,6 @@
     <external-files-path
         name="external_music_recordings"
         path="Music/Recordings/" />
-    <external-files-path
-        name="external_recordings"
-        path="Recordings/" />
     <files-path
         name="internal_recordings"
         path="Recordings/" />

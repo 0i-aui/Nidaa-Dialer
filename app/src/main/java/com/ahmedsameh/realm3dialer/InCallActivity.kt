@@ -37,16 +37,25 @@ import java.util.concurrent.Executors
 class InCallActivity : Activity() {
 
     private lateinit var rootView: LinearLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var directionPill: LinearLayout
+    private lateinit var directionIcon: ImageView
+    private lateinit var directionText: TextView
+    private lateinit var minimizeButton: LinearLayout
     private lateinit var recordingPill: LinearLayout
     private lateinit var recordingStatusText: TextView
     private lateinit var speakerHintBanner: LinearLayout
     private lateinit var speakerHintText: TextView
+    private lateinit var avatarRippleOuter: View
+    private lateinit var avatarRippleInner: View
     private lateinit var avatarHalo: View
     private lateinit var avatarBox: FrameLayout
     private lateinit var avatarImage: ImageView
     private lateinit var avatarInitial: TextView
     private lateinit var callerText: TextView
     private lateinit var numberText: TextView
+    private lateinit var statePill: LinearLayout
+    private lateinit var stateDot: View
     private lateinit var stateText: TextView
     private lateinit var simBadge: TextView
     private lateinit var durationText: TextView
@@ -75,7 +84,8 @@ class InCallActivity : Activity() {
     private var dtmfVisible = false
     private var dtmfWasVisible = false
     private var lastStateText: String? = null
-    private var lastRingingBg: Boolean? = null
+    private var lastStatePillKey: Int? = null
+    private var lastBgMode: Int? = null
     private var identityNumber: String? = null
     private var identity: CallerIdentity = CallerIdentity(null, null)
     private var lastPhotoUri: Uri? = null
@@ -157,6 +167,8 @@ class InCallActivity : Activity() {
         try { unregisterReceiver(lockReceiver) } catch (_: RuntimeException) {}
         timerHandler.removeCallbacks(timerRunnable)
         dtmfStopRunnable?.let { timerHandler.removeCallbacks(it) }
+        if (::avatarRippleOuter.isInitialized) UiMotion.stopPulse(avatarRippleOuter, 0f)
+        if (::avatarRippleInner.isInitialized) UiMotion.stopPulse(avatarRippleInner, 0f)
         if (::avatarHalo.isInitialized) UiMotion.stopPulse(avatarHalo)
         if (::avatarBox.isInitialized) UiMotion.stopPulse(avatarBox)
         if (CallSession.listener === sessionListener) {
@@ -187,14 +199,14 @@ class InCallActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(16), 0, dp(16), 0)
-            background = ambientBackground(ringing = false)
+            background = ambientBackground(ringing = false, dialing = false)
         }
         UiKit.applySystemBarPadding(
             rootView,
             applyTop = true,
             applyBottom = true,
             extraTopDp = 8,
-            extraBottomDp = 10
+            extraBottomDp = 12
         )
 
         // Scrollable middle stage so the bottom End/Answer dock can NEVER be clipped
@@ -220,6 +232,105 @@ class InCallActivity : Activity() {
         rootView.addView(
             middleScroll,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        // Top bar: call direction pill + minimize shortcut (keeps call running in notification shade)
+        topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        directionPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.surface_elevated),
+                99f,
+                color(R.color.stroke_subtle),
+                1f
+            )
+        }
+        directionIcon = ImageView(this)
+        directionPill.addView(
+            directionIcon,
+            LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+        )
+        directionText = TextView(this).apply {
+            text = "مكالمة"
+            textSize = 12.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            setTextColor(color(R.color.on_surface))
+        }
+        directionPill.addView(directionText)
+        topBar.addView(
+            directionPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        minimizeButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = UiKit.rippleRect(
+                this@InCallActivity,
+                color(R.color.surface_elevated),
+                99f,
+                color(R.color.neutral_ripple),
+                color(R.color.stroke_subtle),
+                1f
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = "تصغير شاشة المكالمة ومتابعتها من شريط الإشعارات"
+            UiMotion.pressFeedback(this)
+            setOnClickListener {
+                UiKit.tapHaptic(it)
+                CallSession.refreshNotifications()
+                moveTaskToBack(true)
+            }
+            addView(
+                ImageView(this@InCallActivity).apply {
+                    setImageDrawable(
+                        UiKit.tintedIcon(
+                            this@InCallActivity,
+                            R.drawable.ic_chevron_down,
+                            color(R.color.on_surface_variant),
+                            18
+                        )
+                    )
+                },
+                LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(4) }
+            )
+            addView(TextView(this@InCallActivity).apply {
+                text = "تصغير"
+                textSize = 12f
+                typeface = UiKit.arabic(this@InCallActivity, bold = true)
+                setTextColor(color(R.color.on_surface_variant))
+            })
+        }
+        topBar.addView(
+            minimizeButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
+        )
+        contentColumn.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
         )
 
         // Live recording pill (single-line, clean, top)
@@ -325,19 +436,35 @@ class InCallActivity : Activity() {
 
         contentColumn.addView(View(this), LinearLayout.LayoutParams(1, 0, 0.35f))
 
-        // Pulsing halo + circular avatar (proportioned cleanly for 720x1520 screens)
+        // Pulsing dual ripple rings + halo + circular avatar (balanced for 720x1520 screens)
         val avatarStage = FrameLayout(this)
-        val haloSize = dp(112)
-        val avSize = dp(88)
+        val stageSize = dp(148)
+        val rippleSize = dp(142)
+        val haloSize = dp(116)
+        val avSize = dp(94)
+        avatarRippleOuter = View(this).apply {
+            background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
+            alpha = 0f
+        }
+        avatarStage.addView(avatarRippleOuter, FrameLayout.LayoutParams(rippleSize, rippleSize, Gravity.CENTER))
+
+        avatarRippleInner = View(this).apply {
+            background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
+            alpha = 0f
+        }
+        avatarStage.addView(avatarRippleInner, FrameLayout.LayoutParams(rippleSize, rippleSize, Gravity.CENTER))
+
         avatarHalo = View(this).apply {
             background = UiKit.oval(this@InCallActivity, color(R.color.accent_container))
-            alpha = 0.55f
+            alpha = 0.52f
         }
         avatarStage.addView(avatarHalo, FrameLayout.LayoutParams(haloSize, haloSize, Gravity.CENTER))
 
-        avatarBox = FrameLayout(this)
+        avatarBox = FrameLayout(this).apply {
+            elevation = dp(4).toFloat()
+        }
         avatarInitial = TextView(this).apply {
-            textSize = 36f
+            textSize = 38f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             setTextColor(color(R.color.on_call_action))
@@ -353,20 +480,20 @@ class InCallActivity : Activity() {
         avatarBox.addView(avatarInitial, FrameLayout.LayoutParams(avSize, avSize))
         avatarBox.addView(avatarImage, FrameLayout.LayoutParams(avSize, avSize))
         avatarStage.addView(avatarBox, FrameLayout.LayoutParams(avSize, avSize, Gravity.CENTER))
-        contentColumn.addView(avatarStage, LinearLayout.LayoutParams(haloSize, haloSize))
+        contentColumn.addView(avatarStage, LinearLayout.LayoutParams(stageSize, stageSize))
 
         callerText = TextView(this).apply {
-            textSize = 24f
+            textSize = 26f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(color(R.color.on_surface))
         }
-        contentColumn.addView(callerText, topMarginParams(10))
+        contentColumn.addView(callerText, topMarginParams(6))
 
         numberText = TextView(this).apply {
-            textSize = 14.5f
+            textSize = 15f
             typeface = UiKit.numeric(this@InCallActivity, bold = false)
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
@@ -374,19 +501,51 @@ class InCallActivity : Activity() {
         }
         contentColumn.addView(numberText, topMarginParams(2))
 
-        stateText = TextView(this).apply {
-            textSize = 14.5f
-            typeface = UiKit.arabic(this@InCallActivity, bold = false)
+        // Rounded status pill with live state dot
+        statePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER
-            setTextColor(color(R.color.on_surface_variant))
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.accent_container),
+                99f
+            )
         }
-        contentColumn.addView(stateText, topMarginParams(4))
+        stateDot = View(this).apply {
+            background = UiKit.oval(this@InCallActivity, color(R.color.accent))
+        }
+        statePill.addView(
+            stateDot,
+            LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) }
+        )
+        stateText = TextView(this).apply {
+            textSize = 13.5f
+            typeface = UiKit.arabic(this@InCallActivity, bold = true)
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.accent))
+        }
+        statePill.addView(stateText)
+        contentColumn.addView(
+            statePill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
 
         simBadge = TextView(this).apply {
             textSize = 11.5f
             typeface = UiKit.arabic(this@InCallActivity, bold = true)
-            setTextColor(color(R.color.accent))
-            background = UiKit.rounded(this@InCallActivity, color(R.color.accent_container), 12f)
+            setTextColor(color(R.color.on_surface_variant))
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.surface_elevated),
+                12f,
+                color(R.color.stroke_subtle),
+                1f
+            )
             setPadding(dp(12), dp(3), dp(12), dp(3))
             visibility = View.GONE
         }
@@ -399,14 +558,14 @@ class InCallActivity : Activity() {
         )
 
         durationText = TextView(this).apply {
-            textSize = 20f
+            textSize = 24f
             typeface = UiKit.numeric(this@InCallActivity, bold = true)
             gravity = Gravity.CENTER
             textDirection = View.TEXT_DIRECTION_LTR
             setTextColor(color(R.color.on_surface))
             contentDescription = "مدة المكالمة"
         }
-        contentColumn.addView(durationText, topMarginParams(4))
+        contentColumn.addView(durationText, topMarginParams(6))
 
         // Waiting / second call pill
         secondCallPill = LinearLayout(this).apply {
@@ -600,12 +759,20 @@ class InCallActivity : Activity() {
             ).apply { bottomMargin = dp(4) }
         )
 
-        // Pinned bottom action dock — ALWAYS visible above system navigation bar
+        // Pinned floating bottom action dock — ALWAYS visible above system navigation bar
         val bottomDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
+            background = UiKit.rounded(
+                this@InCallActivity,
+                color(R.color.incall_dock_bg),
+                26f,
+                color(R.color.incall_dock_stroke),
+                1f
+            )
+            elevation = dp(4).toFloat()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
         // Quick-reply reject-with-message chip during ringing
@@ -763,7 +930,7 @@ class InCallActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(6) }
         )
         return rootView
     }
@@ -869,10 +1036,16 @@ class InCallActivity : Activity() {
         return panel
     }
 
-    private fun ambientBackground(ringing: Boolean): GradientDrawable = GradientDrawable(
+    private fun ambientBackground(ringing: Boolean, dialing: Boolean): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TOP_BOTTOM,
         intArrayOf(
-            color(if (ringing) R.color.incall_bg_ringing else R.color.incall_bg_top),
+            color(
+                when {
+                    ringing -> R.color.incall_bg_ringing
+                    dialing -> R.color.incall_bg_dialing
+                    else -> R.color.incall_bg_top
+                }
+            ),
             color(R.color.incall_bg_bottom)
         )
     )
@@ -978,9 +1151,16 @@ class InCallActivity : Activity() {
         }
 
         val ringing = call.state == Call.STATE_RINGING
-        if (lastRingingBg != ringing) {
-            lastRingingBg = ringing
-            rootView.background = ambientBackground(ringing)
+        val holding = call.state == Call.STATE_HOLDING
+        val dialing = call.state == Call.STATE_DIALING || call.state == Call.STATE_CONNECTING
+        val bgMode = when {
+            ringing -> 1
+            dialing -> 2
+            else -> 0
+        }
+        if (lastBgMode != bgMode) {
+            lastBgMode = bgMode
+            rootView.background = ambientBackground(ringing = ringing, dialing = dialing)
         }
         swipeView.rightToAnswer = CallSession.prefs(this).swipeRightToAnswer
         quickReplyButton.visibility = if (ringing) View.VISIBLE else View.GONE
@@ -991,6 +1171,33 @@ class InCallActivity : Activity() {
         val endParams = endButton.layoutParams as LinearLayout.LayoutParams
         endParams.marginStart = if (ringing) dp(8) else 0
         endButton.layoutParams = endParams
+
+        // Update top direction pill
+        val dirIconRes = when {
+            ringing || call.details?.callDirection == Call.Details.DIRECTION_INCOMING ->
+                R.drawable.ic_call_incoming
+            call.details?.callDirection == Call.Details.DIRECTION_OUTGOING ->
+                R.drawable.ic_call_outgoing
+            else -> R.drawable.ic_phone
+        }
+        val dirTint = color(
+            when {
+                ringing -> R.color.call_green_dark
+                holding -> R.color.warning_amber
+                dialing -> R.color.accent
+                else -> R.color.call_green_dark
+            }
+        )
+        directionIcon.setImageDrawable(UiKit.tintedIcon(this, dirIconRes, dirTint, 16))
+        directionText.setTextColor(dirTint)
+        directionText.text = when {
+            ringing -> "مكالمة واردة"
+            holding -> "مكالمة معلّقة"
+            dialing -> "مكالمة صادرة"
+            call.details?.callDirection == Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
+            call.details?.callDirection == Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
+            else -> "مكالمة نشطة"
+        }
 
         val inCall = call.state == Call.STATE_ACTIVE ||
             call.state == Call.STATE_HOLDING ||
@@ -1003,19 +1210,35 @@ class InCallActivity : Activity() {
         }
         dtmfWasVisible = dtmfPanel.visibility == View.VISIBLE
 
-        if (call.state == Call.STATE_RINGING ||
-            call.state == Call.STATE_DIALING ||
-            call.state == Call.STATE_CONNECTING
-        ) {
-            avatarHalo.background = UiKit.oval(
-                this,
-                color(if (ringing) R.color.call_green_container else R.color.accent_container)
+        if (ringing || dialing) {
+            val haloColor = color(if (ringing) R.color.call_green_container else R.color.accent_container)
+            val rippleColor = color(if (ringing) R.color.call_green else R.color.accent)
+            avatarHalo.background = UiKit.oval(this, haloColor)
+            avatarRippleOuter.background = UiKit.oval(this, rippleColor)
+            avatarRippleInner.background = UiKit.oval(this, rippleColor)
+            UiMotion.startRippleRing(
+                avatarRippleOuter,
+                startScale = 0.72f,
+                endScale = 1.24f,
+                peakAlpha = if (ringing) 0.34f else 0.24f,
+                durationMs = if (ringing) 1500L else 1900L,
+                startDelayMs = 0L
+            )
+            UiMotion.startRippleRing(
+                avatarRippleInner,
+                startScale = 0.72f,
+                endScale = 1.24f,
+                peakAlpha = if (ringing) 0.30f else 0.20f,
+                durationMs = if (ringing) 1500L else 1900L,
+                startDelayMs = if (ringing) 750L else 950L
             )
             UiMotion.startPulse(avatarHalo)
-            UiMotion.startPulse(avatarBox)
+            UiMotion.startPulse(avatarBox, maxScale = 1.05f, minAlpha = 0.96f, maxAlpha = 1f)
         } else {
-            UiMotion.stopPulse(avatarHalo)
-            UiMotion.stopPulse(avatarBox)
+            UiMotion.stopPulse(avatarRippleOuter, 0f)
+            UiMotion.stopPulse(avatarRippleInner, 0f)
+            UiMotion.stopPulse(avatarHalo, 0.38f)
+            UiMotion.stopPulse(avatarBox, 1f)
         }
 
         val audio = CallSession.audioState
@@ -1255,18 +1478,50 @@ class InCallActivity : Activity() {
         CallStatusLabel.label(state, hasConnectTime)
 
     private fun stateTextOf(call: Call): String {
-        val direction = when (call.details?.callDirection) {
-            Call.Details.DIRECTION_INCOMING -> "مكالمة واردة"
-            Call.Details.DIRECTION_OUTGOING -> "مكالمة صادرة"
-            else -> "مكالمة"
-        }
         val hasConnectTime = (call.details?.connectTimeMillis ?: 0L) > 0L
-        return "$direction • ${CallStatusLabel.label(call.state, hasConnectTime)}"
+        return if (call.state == Call.STATE_RINGING) {
+            "يرن الآن…"
+        } else {
+            CallStatusLabel.label(call.state, hasConnectTime)
+        }
     }
 
     private fun refreshStateText(call: Call) {
         if (!::stateText.isInitialized) return
         val newStateText = stateTextOf(call)
+        val hasConnectTime = (call.details?.connectTimeMillis ?: 0L) > 0L
+        val pillKey: Int
+        val pillBgRes: Int
+        val pillFgRes: Int
+        when {
+            call.state == Call.STATE_RINGING ||
+                call.state == Call.STATE_ACTIVE ||
+                hasConnectTime -> {
+                pillKey = 1
+                pillBgRes = R.color.call_green_container
+                pillFgRes = R.color.call_green_dark
+            }
+            call.state == Call.STATE_HOLDING -> {
+                pillKey = 2
+                pillBgRes = R.color.warning_container
+                pillFgRes = R.color.warning_amber
+            }
+            else -> {
+                pillKey = 3
+                pillBgRes = R.color.accent_container
+                pillFgRes = R.color.accent
+            }
+        }
+        if (lastStatePillKey != pillKey) {
+            lastStatePillKey = pillKey
+            if (::statePill.isInitialized) {
+                statePill.background = UiKit.rounded(this, color(pillBgRes), 99f)
+            }
+            if (::stateDot.isInitialized) {
+                stateDot.background = UiKit.oval(this, color(pillFgRes))
+            }
+            stateText.setTextColor(color(pillFgRes))
+        }
         if (newStateText != lastStateText) {
             val first = lastStateText == null
             lastStateText = newStateText

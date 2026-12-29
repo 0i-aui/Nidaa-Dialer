@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">نداء</string>
     <string name="incall_service_label">خدمة مكالمات نداء</string>
-    <string name="recorder_helper_label">مساعد تسجيل نداء (App Connector)</string>
-    <string name="recorder_helper_description">مساعد تسجيل نداء بأسلوب Cube ACR Helper: عند تفعيل وضع Cube Helper داخل التطبيق يمنح Android 10 عملية التطبيق — وهي في حالة خدمة أمامية أثناء المكالمة — أولوية خدمة وصول لالتقاط الميكروفون أثناء المكالمة بمصدر VOICE_RECOGNITION مع فرض وضع الاتصال الداخلي، وهي وصفة Cube ACR الرسمية لأندرويد 10 فأعلى، ويرصد نوافذ تطبيقات الاتصال (واتساب/تيليجرام/فايبر). لا يفتح تسجيل الخط الرقمي (VOICE_CALL يظل محظورًا على التطبيقات العادية في Android 10)، ولا يقرأ نصوص الشاشة أو الرسائل أو كلمات السر أبدًا، ويعمل محليًا بدون إنترنت.</string>
+    <string name="recorder_helper_label">مساعد تسجيل نداء</string>
+    <string name="recorder_helper_description">خدمة اختيارية يفعّلها المستخدم يدويًا لتحسين استقرار تسجيل المكالمات محليًا على Android 10 بمصدر VOICE_RECOGNITION. لا تقرأ هذه الخدمة محتوى الشاشة أو الرسائل أو كلمات السر أو جهات الاتصال، ولا تتصل بالإنترنت، ولا ترفع أي بيانات خارج الجهاز.</string>
 </resources>

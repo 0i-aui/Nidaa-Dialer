@@ -19,14 +19,23 @@ object SettingsBackup {
         }
     }
 
+    const val MAX_BACKUP_BYTES = 64 * 1024
+    private const val MAX_KEYS = 64
+    private const val MAX_TOKEN_LENGTH = 128
+
     fun parse(content: String): Map<String, String>? {
+        if (content.length > MAX_BACKUP_BYTES) return null
         val lines = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty() || lines.first() !in setOf(HEADER, LEGACY_HEADER)) return null
         val map = mutableMapOf<String, String>()
-        lines.drop(1).forEach { line ->
+        lines.drop(1).take(MAX_KEYS).forEach { line ->
             val idx = line.indexOf('=')
             if (idx > 0 && idx < line.length - 1) {
-                map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+                val key = line.substring(0, idx).trim()
+                val value = line.substring(idx + 1).trim()
+                if (key.length in 1..MAX_TOKEN_LENGTH && value.length in 1..MAX_TOKEN_LENGTH) {
+                    map[key] = value
+                }
             }
         }
         return map

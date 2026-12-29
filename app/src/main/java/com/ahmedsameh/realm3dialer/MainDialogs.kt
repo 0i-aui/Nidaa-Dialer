@@ -383,10 +383,19 @@ object MainDialogs {
     }
 
     fun readBackupFromUri(activity: Activity, uri: Uri, prefs: DialPrefs): Boolean = try {
-        val text = activity.contentResolver.openInputStream(uri)
-            ?.bufferedReader(Charsets.UTF_8)
-            ?.use { it.readText() }
-            ?: return false
+        val limit = SettingsBackup.MAX_BACKUP_BYTES + 1
+        val text = activity.contentResolver.openInputStream(uri)?.use { stream ->
+            val reader = stream.bufferedReader(Charsets.UTF_8)
+            val buffer = CharArray(1024)
+            val sb = StringBuilder()
+            while (sb.length < limit) {
+                val read = reader.read(buffer, 0, minOf(buffer.size, limit - sb.length))
+                if (read <= 0) break
+                sb.append(buffer, 0, read)
+            }
+            if (sb.length >= limit) return false
+            sb.toString()
+        } ?: return false
         val map = SettingsBackup.parse(text) ?: return false
         prefs.importMap(map)
         true

@@ -60,6 +60,16 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SWIPE_RIGHT_ANSWER, true)
         set(value) { prefs.edit().putBoolean(KEY_SWIPE_RIGHT_ANSWER, value).apply() }
 
+    /**
+     * When enabled and the screen is unlocked, incoming calls arrive as a
+     * heads-up banner notification (Answer / Decline) instead of forcing a
+     * full-screen activity over games or videos. Locked-screen calls still
+     * use full-screen intent.
+     */
+    var incomingHeadsUpOnly: Boolean
+        get() = prefs.getBoolean(KEY_INCOMING_HEADS_UP_ONLY, false)
+        set(value) { prefs.edit().putBoolean(KEY_INCOMING_HEADS_UP_ONLY, value).apply() }
+
     /** Opt-in flag for RecorderAccessibilityService window-package hints (strictly off by default). */
     var cubeHelperModeEnabled: Boolean
         get() = prefs.getBoolean(KEY_CUBE_HELPER_MODE, false)
@@ -103,6 +113,23 @@ class DialPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_DIAL_SOUNDS, true)
         set(value) { prefs.edit().putBoolean(KEY_DIAL_SOUNDS, value).apply() }
 
+    /** Cube-style 3D tactile contact cards in the Contacts tab (paired with Analog theme). */
+    var contactsCubeStyle: Boolean
+        get() = prefs.getBoolean(KEY_CONTACTS_CUBE_STYLE, false)
+        set(value) { prefs.edit().putBoolean(KEY_CONTACTS_CUBE_STYLE, value).apply() }
+
+    /**
+     * Local recording auto-cleanup policy in days: 0 keeps recordings until
+     * manually deleted; 7 / 30 / 90 prunes older files after each call ends.
+     */
+    var recordingRetentionDays: Int
+        get() = prefs.getInt(KEY_RECORDING_RETENTION_DAYS, 0)
+            .let { if (it in CallRecorder.RETENTION_OPTIONS) it else 0 }
+        set(value) {
+            val safe = if (value in CallRecorder.RETENTION_OPTIONS) value else 0
+            prefs.edit().putInt(KEY_RECORDING_RETENTION_DAYS, safe).apply()
+        }
+
     /** Exportable snapshot of safe non-sensitive preferences (no phone numbers). */
     fun exportMap(): Map<String, String> = mapOf(
         KEY_DISABLE_PROXIMITY to disableProximityScreenOff.toString(),
@@ -111,12 +138,15 @@ class DialPrefs(context: Context) {
         KEY_ACCENT_THEME to accentTheme.toString(),
         KEY_QUIET_INCOMING to quietIncomingMode.toString(),
         KEY_SWIPE_RIGHT_ANSWER to swipeRightToAnswer.toString(),
+        KEY_INCOMING_HEADS_UP_ONLY to incomingHeadsUpOnly.toString(),
         KEY_AUTO_RECORD to autoRecordCalls.toString(),
         KEY_CUBE_HELPER_MODE to cubeHelperModeEnabled.toString(),
         KEY_AUTO_SPEAKER_ON_RECORD to autoSpeakerOnRecord.toString(),
         KEY_CLIPBOARD_SUGGESTION to clipboardSuggestionEnabled.toString(),
         KEY_DIAL_STYLE to dialStyle.toString(),
-        KEY_DIAL_SOUNDS to dialSoundsEnabled.toString()
+        KEY_DIAL_SOUNDS to dialSoundsEnabled.toString(),
+        KEY_CONTACTS_CUBE_STYLE to contactsCubeStyle.toString(),
+        KEY_RECORDING_RETENTION_DAYS to recordingRetentionDays.toString()
     )
 
     fun importMap(values: Map<String, String>) {
@@ -139,6 +169,9 @@ class DialPrefs(context: Context) {
         values[KEY_SWIPE_RIGHT_ANSWER]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_SWIPE_RIGHT_ANSWER, it)
         }
+        values[KEY_INCOMING_HEADS_UP_ONLY]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_INCOMING_HEADS_UP_ONLY, it)
+        }
         values[KEY_AUTO_RECORD]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_AUTO_RECORD, it)
         }
@@ -157,6 +190,13 @@ class DialPrefs(context: Context) {
         values[KEY_DIAL_SOUNDS]?.toBooleanStrictOrNull()?.let {
             editor.putBoolean(KEY_DIAL_SOUNDS, it)
         }
+        values[KEY_CONTACTS_CUBE_STYLE]?.toBooleanStrictOrNull()?.let {
+            editor.putBoolean(KEY_CONTACTS_CUBE_STYLE, it)
+        }
+        values[KEY_RECORDING_RETENTION_DAYS]?.toIntOrNull()
+            ?.takeIf { it in CallRecorder.RETENTION_OPTIONS }?.let {
+                editor.putInt(KEY_RECORDING_RETENTION_DAYS, it)
+            }
         editor.apply()
     }
 
@@ -183,10 +223,13 @@ class DialPrefs(context: Context) {
         private const val KEY_ACCENT_THEME = "accent_theme"
         private const val KEY_QUIET_INCOMING = "quiet_incoming_mode"
         private const val KEY_SWIPE_RIGHT_ANSWER = "swipe_right_to_answer"
+        private const val KEY_INCOMING_HEADS_UP_ONLY = "incoming_heads_up_only"
         private const val KEY_CUBE_HELPER_MODE = "cube_helper_mode_enabled"
         private const val KEY_AUTO_SPEAKER_ON_RECORD = "auto_speaker_on_record"
         private const val KEY_CLIPBOARD_SUGGESTION = "clipboard_suggestion_enabled"
         private const val KEY_DIAL_STYLE = "dial_style"
         private const val KEY_DIAL_SOUNDS = "dial_sounds_enabled"
+        private const val KEY_CONTACTS_CUBE_STYLE = "contacts_cube_style"
+        private const val KEY_RECORDING_RETENTION_DAYS = "recording_retention_days"
     }
 }

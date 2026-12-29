@@ -123,6 +123,8 @@ object TelecomHelper {
             } else {
                 "جارٍ الاتصال…"
             }
+        } catch (_: SecurityException) {
+            "لا توجد صلاحية لإجراء المكالمة؛ تحقّق من صلاحية الهاتف."
         } catch (e: Exception) {
             "فشل طلب المكالمة (${e.javaClass.simpleName})."
         }

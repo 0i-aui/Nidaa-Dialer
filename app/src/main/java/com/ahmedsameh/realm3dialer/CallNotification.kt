@@ -26,6 +26,8 @@ object CallNotification {
     const val ACTION_ANSWER = "com.ahmedsameh.realm3dialer.action.ANSWER"
     const val ACTION_REJECT = "com.ahmedsameh.realm3dialer.action.REJECT"
     const val ACTION_END = "com.ahmedsameh.realm3dialer.action.END"
+    const val ACTION_TOGGLE_MUTE = "com.ahmedsameh.realm3dialer.action.TOGGLE_MUTE"
+    const val ACTION_TOGGLE_SPEAKER = "com.ahmedsameh.realm3dialer.action.TOGGLE_SPEAKER"
     const val EXTRA_CALL_ID = "com.ahmedsameh.realm3dialer.extra.CALL_ID"
 
     private const val CHANNEL_ID = "calls"
@@ -142,10 +144,21 @@ object CallNotification {
 
     private fun build(context: Context, notificationId: Int, call: Call): Notification {
         val ringing = call.state == Call.STATE_RINGING
+        val holding = call.state == Call.STATE_HOLDING
+        val dialing = call.state == Call.STATE_DIALING || call.state == Call.STATE_CONNECTING
         val details = call.details
         val number = details?.handle?.schemeSpecificPart
         val keyguardLocked = context.getSystemService(KeyguardManager::class.java)
             ?.isKeyguardLocked == true
+        val headsUpOnly = DialPrefs(context).incomingHeadsUpOnly
+        val useFullScreen = CallDisplayPolicy.shouldLaunchFullScreen(
+            isRinging = ringing,
+            incomingHeadsUpOnly = headsUpOnly,
+            isScreenLocked = keyguardLocked
+        )
+        val suppressedByHeadsUp = ringing && !useFullScreen
+        val fsiAvailable = canUseFullScreenIntent(context)
+
         val displayName = if (keyguardLocked) {
             "متصل"
         } else {
@@ -169,6 +182,16 @@ object CallNotification {
         val answerIntent = actionIntent(context, ACTION_ANSWER, notificationId, 1)
         val rejectIntent = actionIntent(context, ACTION_REJECT, notificationId, 2)
         val endIntent = actionIntent(context, ACTION_END, notificationId, 3)
+        val muteIntent = actionIntent(context, ACTION_TOGGLE_MUTE, notificationId, 4)
+        val speakerIntent = actionIntent(context, ACTION_TOGGLE_SPEAKER, notificationId, 5)
+
+        val audio = CallSession.audioState
+        val isMuted = audio?.isMuted == true
+        val isSpeaker = audio?.route == android.telecom.CallAudioState.ROUTE_SPEAKER
+        val isBluetooth = audio?.route == android.telecom.CallAudioState.ROUTE_BLUETOOTH
+        val audioBadges = if (!ringing) {
+            CallDisplayPolicy.audioStatusBadges(isMuted, isSpeaker, isBluetooth)
+        } else ""
 
         // Connect-time aware (v1.2.0): a ROM that keeps reporting
         // STATE_DIALING after the far end answered must not leave the
@@ -178,9 +201,6 @@ object CallNotification {
         } else {
             CallStatusLabel.label(call.state, (details?.connectTimeMillis ?: 0L) > 0L)
         }
-        val fsiDeniedHint = if (ringing && !canUseFullScreenIntent(context)) {
-            " • إذن ملء الشاشة مغلق"
-        } else ""
         val recSuffix = if (CallRecorder.isRecording &&
             (call.state == Call.STATE_ACTIVE || (details?.connectTimeMillis ?: 0L) > 0L)
         ) {
@@ -191,42 +211,99 @@ object CallNotification {
                 else -> " • جاري التسجيل"
             }
         } else ""
-        val text = (if (simLabel != null) "$stateLine • $simLabel" else stateLine) +
-            recSuffix + fsiDeniedHint
+        val text = CallDisplayPolicy.buildNotificationSubtitle(
+            stateLine = stateLine,
+            simLabel = simLabel,
+            audioBadges = audioBadges,
+            recSuffix = recSuffix,
+            isRinging = ringing,
+            suppressedByHeadsUp = suppressedByHeadsUp,
+            fullScreenDenied = ringing && useFullScreen && !fsiAvailable
+        )
+
+        val accentColor = context.getColor(
+            when {
+                holding -> R.color.warning_amber
+                dialing -> R.color.accent
+                else -> R.color.call_green
+            }
+        )
 
         val publicVersion = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(stateLine)
             .setContentText("التفاصيل مخفية")
             .setContentIntent(openIntent)
+            .setColor(accentColor)
             .build()
 
+        @Suppress("DEPRECATION")
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_call)
             .setContentTitle(displayName)
             .setContentText(text)
+            .setSubText(if (ringing) "مكالمة واردة" else "نداء")
             .setContentIntent(openIntent)
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOngoing(true)
             .setColorized(true)
-            .setColor(context.getColor(R.color.call_green))
+            .setColor(accentColor)
+            .setPriority(if (ringing) Notification.PRIORITY_MAX else Notification.PRIORITY_HIGH)
             .setOnlyAlertOnce(!ringing)
             .setGroup("active_calls")
 
+        val speakerAction = Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_speaker),
+            CallDisplayPolicy.speakerActionLabel(isSpeaker),
+            speakerIntent
+        ).build()
+        val muteAction = Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(
+                context,
+                if (isMuted) R.drawable.ic_mic else R.drawable.ic_mic_off
+            ),
+            CallDisplayPolicy.muteActionLabel(isMuted),
+            muteIntent
+        ).build()
+
         if (ringing) {
-            if (canUseFullScreenIntent(context)) {
-                builder.setFullScreenIntent(openIntent, true)
+            if (useFullScreen) {
+                if (fsiAvailable) {
+                    builder.setFullScreenIntent(openIntent, true)
+                } else {
+                    CallSession.logDiagnostic("fullScreenIntent denied on id=$notificationId")
+                }
             } else {
-                CallSession.logDiagnostic("fullScreenIntent denied on id=$notificationId")
+                CallSession.logDiagnostic("fullScreenIntent skipped (gaming heads-up) id=$notificationId")
             }
             if (Build.VERSION.SDK_INT < 31) {
-                builder.addAction(Notification.Action.Builder(null, "رفض", rejectIntent).build())
-                builder.addAction(Notification.Action.Builder(null, "رد", answerIntent).build())
+                builder.addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_call_end),
+                        "رفض",
+                        rejectIntent
+                    ).build()
+                )
+                builder.addAction(
+                    Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_phone),
+                        "رد",
+                        answerIntent
+                    ).build()
+                )
             }
         } else if (Build.VERSION.SDK_INT < 31) {
-            builder.addAction(Notification.Action.Builder(null, "إنهاء", endIntent).build())
+            builder.addAction(speakerAction)
+            builder.addAction(muteAction)
+            builder.addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_call_end),
+                    "إنهاء",
+                    endIntent
+                ).build()
+            )
         }
 
         val connectTime = details?.connectTimeMillis ?: 0L
@@ -237,18 +314,25 @@ object CallNotification {
         }
 
         if (Build.VERSION.SDK_INT >= 31) {
-            applyCallStyle(builder, displayName, ringing, answerIntent, rejectIntent, endIntent)
+            applyCallStyle(
+                builder, displayName, ringing,
+                answerIntent, rejectIntent, endIntent,
+                speakerAction, muteAction
+            )
         }
         return builder.build()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     private fun applyCallStyle(
         builder: Notification.Builder,
         displayName: String,
         ringing: Boolean,
         answerIntent: PendingIntent,
         rejectIntent: PendingIntent,
-        endIntent: PendingIntent
+        endIntent: PendingIntent,
+        speakerAction: Notification.Action,
+        muteAction: Notification.Action
     ) {
         try {
             val person = Person.Builder().setName(displayName).setImportant(true).build()
@@ -258,6 +342,10 @@ object CallNotification {
                 Notification.CallStyle.forOngoingCall(person, endIntent)
             }
             builder.setStyle(style)
+            if (!ringing) {
+                builder.addAction(speakerAction)
+                builder.addAction(muteAction)
+            }
         } catch (_: RuntimeException) {
         }
     }

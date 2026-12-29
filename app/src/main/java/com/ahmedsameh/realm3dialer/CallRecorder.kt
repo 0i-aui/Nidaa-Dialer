@@ -13,6 +13,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.os.SystemClock
 import android.telecom.CallAudioState
 import androidx.documentfile.provider.DocumentFile
@@ -222,6 +223,8 @@ object CallRecorder {
             CallSession.logDiagnostic(
                 "recorder started idx=$startedIndex kind=${currentCandidate?.kind} " +
                     "micOnly=${currentCandidate?.micOnly} armed=$armed mode=$initialMode " +
+                    "rate=${pcmRecorder?.actualSampleRate ?: currentCandidate?.sampleRate} " +
+                    "makeupGain=${currentCandidate?.micOnly} " +
                     "onSpeaker=$onSpeaker route=$route forceComm=${currentCandidate?.forceCommunicationMode} " +
                     "effectsOff=${pcmRecorder?.callEffectsDisabledCount ?: -1} " +
                     "internal=${selectedFolderUri(context) == null}"
@@ -253,6 +256,8 @@ object CallRecorder {
         val targetName = buildFileName(number, System.currentTimeMillis(), ext)
         val target = openOutputTarget(context, customUri, targetName, mime) ?: return false
 
+        var actualSourceId = attempt.primarySource
+        var actualSourceLabel = attempt.label
         val started = if (attempt.usePcm) {
             val rec = AudioPcmRecorder(
                 context = context.applicationContext,
@@ -264,7 +269,8 @@ object CallRecorder {
                 targetFile = target.file,
                 targetUri = target.uri,
                 targetDescriptor = target.descriptor,
-                profileLabel = "prod-${attempt.kind.name.lowercase(Locale.US)}"
+                profileLabel = "prod-${attempt.kind.name.lowercase(Locale.US)}",
+                acousticMakeupGain = attempt.micOnly
             )
             if (rec.start()) {
                 pcmRecorder = rec
@@ -274,15 +280,26 @@ object CallRecorder {
                 false
             }
         } else {
-            val mr = createMediaRecorder(
-                source = attempt.primarySource,
-                sampleRate = attempt.sampleRate,
+            val armed = RecorderAccessibilityService.isArmed(context) ||
+                RecorderAccessibilityService.isCapturePrivileged(context)
+            val onSpeaker = CallSession.audioState?.route == CallAudioState.ROUTE_SPEAKER
+            val mrResult = createMediaRecorder(
+                requestedSource = attempt.primarySource,
+                requestedRate = attempt.sampleRate,
+                accessibilityArmed = armed,
+                onSpeaker = onSpeaker,
                 file = target.file,
                 descriptor = target.descriptor
             )
-            if (mr != null) {
-                mediaRecorder = mr
+            if (mrResult != null) {
+                mediaRecorder = mrResult.recorder
                 pcmRecorder = null
+                actualSourceId = mrResult.sourceId
+                actualSourceLabel = mediaRecorderSourceLabel(mrResult.sourceId, onSpeaker)
+                CallSession.logDiagnostic(
+                    "recorder mediarecorder opened src=${RecordingDiagnostics.sourceName(mrResult.sourceId)} " +
+                        "rate=${mrResult.sampleRate} bitrate=${mrResult.bitRate} onSpeaker=$onSpeaker"
+                )
                 true
             } else {
                 false
@@ -299,8 +316,8 @@ object CallRecorder {
         recordingContext = context.applicationContext
         isRecording = true
         startElapsedMillis = SystemClock.elapsedRealtime()
-        activeSourceLabel = attempt.label
-        activeSourceId = attempt.primarySource
+        activeSourceLabel = actualSourceLabel
+        activeSourceId = actualSourceId
         activeIsDualTrackDownlink =
             attempt.kind == RecordingPlan.CaptureKind.DUAL_DOWNLINK_MIC
         isMicOnlyFallback = attempt.micOnly
@@ -374,17 +391,20 @@ object CallRecorder {
             candidateVerified = true
             return
         }
-        if (elapsedMillis() < RecordingPlan.VERIFY_DELAY_MS) return
         val pcm = pcmRecorder
+        val elapsed = elapsedMillis()
+        val silencedByPlatform = pcm?.clientSilenced == true && elapsed >= SILENCED_FAILOVER_MS
+        if (!silencedByPlatform && elapsed < verifyDelayForCandidate(attempt)) return
         val peak = pcm?.peakAmplitude ?: 0
         val primaryPeak = pcm?.primaryPeakAmplitude ?: 0
-        if (RecordingPlan.isAudible(attempt, peak, primaryPeak)) {
+        if (!silencedByPlatform && RecordingPlan.isAudible(attempt, peak, primaryPeak)) {
             candidateVerified = true
             return
         }
 
         CallSession.logDiagnostic(
-            "recorder candidate silent idx=$candidateIndex kind=${attempt.kind}; discarding"
+            "recorder candidate silent idx=$candidateIndex kind=${attempt.kind} " +
+                "silenced=$silencedByPlatform rate=${pcm?.actualSampleRate}; discarding"
         )
         stopActiveQuietlyLocked()
         var nextIndex = candidateIndex + 1
@@ -396,7 +416,8 @@ object CallRecorder {
                 candidateVerified = false
                 resetCandidateFlagsLocked()
                 CallSession.logDiagnostic(
-                    "recorder fallback started idx=$nextIndex kind=${next.kind} micOnly=${next.micOnly}"
+                    "recorder fallback started idx=$nextIndex kind=${next.kind} " +
+                        "micOnly=${next.micOnly} rate=${pcmRecorder?.actualSampleRate ?: next.sampleRate}"
                 )
                 announceMicOnlyIfNeeded(context, next)
                 CallSession.refreshNotifications()
@@ -521,6 +542,13 @@ object CallRecorder {
      */
     private fun releaseModeOverrideLocked() {
         if (!modeOverrideApplied) return
+        val hasActiveCalls = CallSession.hasActiveCalls
+        if (!shouldReleaseAudioModeNow(hasActiveCalls)) {
+            // Defer MODE_NORMAL until all calls end so we never break call
+            // audio routing or mute the active call on Realme UI 1.0.
+            CallSession.logDiagnostic("recorder comm mode release deferred (call still active)")
+            return
+        }
         modeOverrideApplied = false
         val manager = audioManager
         if (manager != null) {
@@ -664,30 +692,50 @@ object CallRecorder {
         mutedWarning = false
     }
 
+    private data class StartedMediaRecorder(
+        val recorder: MediaRecorder,
+        val sourceId: Int,
+        val sampleRate: Int,
+        val bitRate: Int
+    )
+
     private fun createMediaRecorder(
-        source: Int,
-        sampleRate: Int,
+        requestedSource: Int,
+        requestedRate: Int,
+        accessibilityArmed: Boolean,
+        onSpeaker: Boolean,
         file: File?,
         descriptor: ParcelFileDescriptor?
-    ): MediaRecorder? {
-        @Suppress("DEPRECATION") val mr = MediaRecorder()
-        return try {
-            mr.setAudioSource(source)
-            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mr.setAudioEncodingBitRate(if (sampleRate <= 16_000) 64_000 else 128_000)
-            mr.setAudioSamplingRate(sampleRate)
-            mr.setAudioChannels(1)
-            if (descriptor != null) mr.setOutputFile(descriptor.fileDescriptor)
-            else mr.setOutputFile(file!!.absolutePath)
-            mr.prepare()
-            mr.start()
-            mr
-        } catch (_: Exception) {
-            runCatching { mr.reset() }
-            runCatching { mr.release() }
-            null
+    ): StartedMediaRecorder? {
+        val sources = mediaRecorderFallbackSources(requestedSource, accessibilityArmed, onSpeaker)
+        val rates = mediaRecorderSampleRates(requestedRate)
+        for (source in sources) {
+            for (rate in rates) {
+                val bitRate = mediaRecorderBitRateForRate(rate)
+                @Suppress("DEPRECATION") val mr = MediaRecorder()
+                val ok = try {
+                    mr.setAudioSource(source)
+                    mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    mr.setAudioEncodingBitRate(bitRate)
+                    mr.setAudioSamplingRate(rate)
+                    mr.setAudioChannels(1)
+                    if (descriptor != null) mr.setOutputFile(descriptor.fileDescriptor)
+                    else mr.setOutputFile(file!!.absolutePath)
+                    mr.prepare()
+                    mr.start()
+                    true
+                } catch (_: Exception) {
+                    runCatching { mr.reset() }
+                    runCatching { mr.release() }
+                    false
+                }
+                if (ok) {
+                    return StartedMediaRecorder(mr, source, rate, bitRate)
+                }
+            }
         }
+        return null
     }
 
     @Synchronized
@@ -787,8 +835,15 @@ object CallRecorder {
         if (wasRecording) {
             CallSession.logDiagnostic(
                 "recorder stopped hadAudio=$hadAudio micOnly=$wasMicFallback " +
+                    "muted=$wasMuted rate=${pcm?.actualSampleRate ?: -1} " +
                     "downlinkSilent=$hadSilentDownlink stopFailed=$stopFailed"
             )
+            if (ctx != null) {
+                val retention = DialPrefs(ctx).recordingRetentionDays
+                if (retention > 0) {
+                    runCatching { pruneExpiredRecordings(ctx, retention) }
+                }
+            }
         }
         return if (encodedFile != null && encodedFile.exists() && encodedFile.length() > 0L) {
             encodedFile
@@ -886,9 +941,10 @@ object CallRecorder {
         var muxer: MediaMuxer? = null
         var input: FileInputStream? = null
         try {
+            val encodeBitRate = aacEncodeBitRateForRate(sampleRate)
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 96_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, encodeBitRate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
@@ -1130,5 +1186,219 @@ object CallRecorder {
         return if (base.isEmpty()) currentName else base + ext
     }
 
+    /** Supported automatic cleanup retention windows (0 = keep forever). */
+    val RETENTION_OPTIONS: List<Int> = listOf(0, 7, 30, 90)
+
+    data class StorageSummary(
+        val count: Int,
+        val totalBytes: Long,
+        val availableBytes: Long,
+        val legacyCount: Int
+    )
+
+    internal fun retentionLabel(days: Int): String = when (days) {
+        7 -> "حذف تلقائي بعد 7 أيام"
+        30 -> "حذف تلقائي بعد 30 يومًا"
+        90 -> "حذف تلقائي بعد 90 يومًا"
+        else -> "بدون حذف تلقائي"
+    }
+
+    internal fun isExpiredForRetention(
+        lastModifiedMillis: Long,
+        retentionDays: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (retentionDays <= 0) return false
+        val maxAgeMillis = retentionDays.toLong() * 24L * 60L * 60L * 1000L
+        return (nowMillis - lastModifiedMillis) > maxAgeMillis
+    }
+
+    fun computeStorageSummary(
+        context: Context,
+        items: List<RecordingFile>
+    ): StorageSummary {
+        val total = items.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val legacy = items.count { it.isLegacyExternal }
+        val freeBytes = runCatching {
+            val stat = StatFs(recordingsDir(context).absolutePath)
+            stat.availableBytes.coerceAtLeast(0L)
+        }.getOrDefault(0L)
+        return StorageSummary(
+            count = items.size,
+            totalBytes = total,
+            availableBytes = freeBytes,
+            legacyCount = legacy
+        )
+    }
+
+    fun deleteRecording(context: Context, rec: RecordingFile): Boolean = runCatching {
+        if (rec.uri != null) {
+            context.contentResolver.delete(rec.uri, null, null) > 0
+        } else {
+            rec.file?.delete() == true
+        }
+    }.getOrDefault(false)
+
+    fun pruneExpiredRecordings(
+        context: Context,
+        retentionDays: Int = DialPrefs(context).recordingRetentionDays,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (retentionDays <= 0) return 0
+        val activePath = activeFile?.absolutePath
+        val activeUriStr = activeUri?.toString()
+        var removed = 0
+        for (rec in listRecordings(context)) {
+            if (activePath != null && rec.file?.absolutePath == activePath) continue
+            if (activeUriStr != null && rec.uri?.toString() == activeUriStr) continue
+            if (isExpiredForRetention(rec.lastModifiedMillis, retentionDays, nowMillis)) {
+                if (deleteRecording(context, rec)) removed++
+            }
+        }
+        return removed
+    }
+
+    fun deleteRecordingsOlderThan(
+        context: Context,
+        days: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        if (days <= 0) return 0
+        return pruneExpiredRecordings(context, days, nowMillis)
+    }
+
+    fun deleteAllRecordings(context: Context): Int {
+        val activePath = activeFile?.absolutePath
+        val activeUriStr = activeUri?.toString()
+        var removed = 0
+        for (rec in listRecordings(context)) {
+            if (activePath != null && rec.file?.absolutePath == activePath) continue
+            if (activeUriStr != null && rec.uri?.toString() == activeUriStr) continue
+            if (deleteRecording(context, rec)) removed++
+        }
+        return removed
+    }
+
+    /**
+     * Copies any legacy unencrypted external recordings into private internal
+     * app storage (`filesDir/Recordings`) and removes each external original
+     * only after verifying exact byte length. Returns count migrated.
+     */
+    fun migrateLegacyExternalToInternal(context: Context): Int {
+        val legacyDir = legacyExternalRecordingsDir(context) ?: return 0
+        val targetDir = recordingsDir(context)
+        val files = legacyDir.listFiles { f ->
+            f.isFile && isSupportedRecordingName(f.name) && f.length() > 0L
+        } ?: return 0
+        var migrated = 0
+        for (src in files) {
+            try {
+                var dest = File(targetDir, src.name)
+                if (dest.exists()) {
+                    val dot = src.name.lastIndexOf('.')
+                    val stem = if (dot > 0) src.name.substring(0, dot) else src.name
+                    val ext = if (dot > 0) src.name.substring(dot) else ""
+                    dest = File(targetDir, "${stem}_migrated_${System.currentTimeMillis()}$ext")
+                }
+                FileInputStream(src).use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                }
+                dest.setLastModified(src.lastModified())
+                if (dest.exists() && dest.length() == src.length()) {
+                    if (src.delete()) migrated++
+                } else {
+                    dest.delete()
+                }
+            } catch (_: Exception) {
+                // Keep original untouched on any I/O error.
+            }
+        }
+        return migrated
+    }
+
+    internal fun formatStorageBytes(bytes: Long): String {
+        if (bytes < 1024L * 1024L * 1024L) return formatFileSize(bytes)
+        return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    /**
+     * Faster probe window for telephony-line sources so blocked Android 10
+     * captures fail over before losing the opening seconds of the call.
+     */
+    internal fun verifyDelayForCandidate(attempt: RecordingPlan.CaptureCandidate): Long =
+        when (attempt.kind) {
+            RecordingPlan.CaptureKind.DIGITAL_LINE,
+            RecordingPlan.CaptureKind.DUAL_DOWNLINK_MIC -> DIGITAL_VERIFY_DELAY_MS
+            else -> RecordingPlan.VERIFY_DELAY_MS
+        }
+
+    /**
+     * Only reset AudioManager to MODE_NORMAL once no call remains active,
+     * preventing mid-call routing drops on Realme UI 1.0 / MediaTek HALs.
+     */
+    internal fun shouldReleaseAudioModeNow(hasActiveCalls: Boolean): Boolean = !hasActiveCalls
+
+    /**
+     * Ordered MediaRecorder audio source calibration for Realme 3 (Android 10):
+     * prefers VOICE_RECOGNITION (no default AEC/NS that strips far-end speaker
+     * voice) over plain MIC, keeping VOICE_COMMUNICATION last unless explicitly
+     * requested because it mandates acoustic echo cancellation.
+     */
+    internal fun mediaRecorderFallbackSources(
+        requestedSource: Int,
+        accessibilityArmed: Boolean,
+        onSpeaker: Boolean
+    ): List<Int> = when (requestedSource) {
+        RecordingPlan.SRC_VOICE_COMMUNICATION -> listOf(
+            RecordingPlan.SRC_VOICE_COMMUNICATION,
+            RecordingPlan.SRC_VOICE_RECOGNITION,
+            RecordingPlan.SRC_MIC
+        )
+        RecordingPlan.SRC_VOICE_RECOGNITION -> listOf(
+            RecordingPlan.SRC_VOICE_RECOGNITION,
+            RecordingPlan.SRC_MIC,
+            RecordingPlan.SRC_VOICE_COMMUNICATION
+        )
+        else -> if (accessibilityArmed || onSpeaker) {
+            listOf(
+                RecordingPlan.SRC_VOICE_RECOGNITION,
+                RecordingPlan.SRC_MIC,
+                RecordingPlan.SRC_VOICE_COMMUNICATION
+            )
+        } else {
+            listOf(
+                RecordingPlan.SRC_VOICE_RECOGNITION,
+                requestedSource,
+                RecordingPlan.SRC_VOICE_COMMUNICATION
+            )
+        }
+    }.distinct()
+
+    internal fun mediaRecorderSampleRates(requestedRate: Int): List<Int> =
+        listOf(48_000, requestedRate, 16_000, 8_000).filter { it > 0 }.distinct()
+
+    internal fun mediaRecorderBitRateForRate(sampleRate: Int): Int = when {
+        sampleRate >= 44_100 -> 128_000
+        sampleRate >= 16_000 -> 64_000
+        else -> 32_000
+    }
+
+    internal fun aacEncodeBitRateForRate(sampleRate: Int): Int = when {
+        sampleRate >= 24_000 -> 96_000
+        sampleRate >= 16_000 -> 64_000
+        else -> 32_000
+    }
+
+    internal fun mediaRecorderSourceLabel(sourceId: Int, onSpeaker: Boolean): String {
+        val suffix = if (onSpeaker) " + مكبر" else ""
+        return when (sourceId) {
+            RecordingPlan.SRC_VOICE_RECOGNITION -> "تعرف صوتي بديل$suffix"
+            RecordingPlan.SRC_VOICE_COMMUNICATION -> "ميكروفون اتصال بديل$suffix"
+            else -> "ميكروفون$suffix"
+        }
+    }
+
+    private const val DIGITAL_VERIFY_DELAY_MS = 1_200L
+    private const val SILENCED_FAILOVER_MS = 700L
     private const val SILENCE_WARN_MILLIS = 4000L
 }

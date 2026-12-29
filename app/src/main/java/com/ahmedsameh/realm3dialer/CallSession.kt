@@ -24,6 +24,8 @@ object CallSession {
 
     @Volatile var audioState: CallAudioState? = null
         private set
+    @Volatile var hasActiveCalls: Boolean = false
+        private set
     @Volatile private var service: InCallService? = null
     @Volatile private var appContext: Context? = null
     @Volatile var listener: (() -> Unit)? = null
@@ -84,9 +86,11 @@ object CallSession {
         }
         callbacks.clear()
         calls.clear()
+        hasActiveCalls = false
         callIds.clear()
         recordingCall = null
         if (CallRecorder.isRecording) CallRecorder.stop()
+        CallRecorder.releaseModeOverride()
         proximity?.release(waitForNoProximity = true)
         appContext?.let { CallNotification.cancelAll(it) }
         audioState = null
@@ -108,7 +112,8 @@ object CallSession {
                             proximity?.release(waitForNoProximity = true)
                         }
                         if (CallRecorder.isRecording &&
-                            recordingCall?.state != Call.STATE_ACTIVE
+                            recordingCall?.state != Call.STATE_ACTIVE &&
+                            recordingCall?.state != Call.STATE_HOLDING
                         ) {
                             CallRecorder.stop()
                             recordingCall = null
@@ -145,6 +150,7 @@ object CallSession {
             callbacks[call] = callback
             call.registerCallback(callback)
             calls.add(call)
+            hasActiveCalls = true
             if (call.state == Call.STATE_ACTIVE &&
                 prefs?.autoRecordCalls == true &&
                 !CallRecorder.isRecording &&
@@ -169,6 +175,7 @@ object CallSession {
         val snapshot = synchronized(this) {
             callbacks.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
             calls.remove(call)
+            hasActiveCalls = calls.isNotEmpty()
             callIds.remove(call)
             if (recordingCall === call) {
                 if (CallRecorder.isRecording) CallRecorder.stop()
@@ -178,6 +185,7 @@ object CallSession {
                 proximity?.release(waitForNoProximity = true)
                 if (CallRecorder.isRecording) CallRecorder.stop()
                 recordingCall = null
+                CallRecorder.releaseModeOverride()
                 CallRecorder.clearError()
                 audioState = null
                 CallerAnnouncer.stop()
@@ -190,12 +198,12 @@ object CallSession {
     }
 
     fun onAudioStateChanged(state: CallAudioState?) {
-        val cb = synchronized(this) {
+        val snapshot = synchronized(this) {
             audioState = state
             applyProximityLocked()
-            listener
+            snapshotLocked()
         }
-        cb?.invoke()
+        dispatchSnapshot(snapshot)
     }
 
     // -- Call Actions --------------------------------------------------
@@ -322,8 +330,23 @@ object CallSession {
         runCatching { service?.setMuted(muted) }
     }
 
+    fun toggleMute() {
+        val currentlyMuted = audioState?.isMuted == true
+        setMuted(!currentlyMuted)
+    }
+
     fun setAudioRoute(route: Int) {
         runCatching { service?.setAudioRoute(route) }
+    }
+
+    fun toggleSpeaker() {
+        val currentRoute = audioState?.route
+        val next = if (currentRoute == CallAudioState.ROUTE_SPEAKER) {
+            CallAudioState.ROUTE_EARPIECE
+        } else {
+            CallAudioState.ROUTE_SPEAKER
+        }
+        setAudioRoute(next)
     }
 
     @Synchronized

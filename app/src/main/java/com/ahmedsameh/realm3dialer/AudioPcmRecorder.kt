@@ -52,7 +52,8 @@ class AudioPcmRecorder(
     private val targetFile: File?,
     private val targetUri: Uri?,
     private val targetDescriptor: ParcelFileDescriptor?,
-    private val profileLabel: String = "prod"
+    private val profileLabel: String = "prod",
+    private val acousticMakeupGain: Boolean = false
 ) {
     private val running = AtomicBoolean(false)
     private var primaryRecord: AudioRecord? = null
@@ -95,12 +96,22 @@ class AudioPcmRecorder(
 
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<android.media.AudioRecordingConfiguration>) {
-            val sessionId = primaryRecord?.audioSessionId ?: -1
+            val primary = primaryRecord
+            val sessionId = primary?.audioSessionId ?: -1
             val mine = configs.firstOrNull { it.clientAudioSessionId == sessionId }
                 ?: configs.firstOrNull()
             if (mine != null) {
                 if (sessionId > 0 && mine.clientAudioSessionId == sessionId) {
                     clientSilenced = mine.isClientSilenced
+                    // MediaTek HAL often attaches call effects *after* startRecording();
+                    // disable them as soon as they appear in the active config.
+                    if (disableCallEffects && callEffects.isEmpty() && primary != null) {
+                        val effectTypes = runCatching { mine.effects.map { it.type } }.getOrDefault(emptyList())
+                        if (effectTypes.isNotEmpty()) {
+                            runCatching { applyConfigEffects(primary, effectTypes) }
+                            callEffectsDisabledCount = callEffects.size
+                        }
+                    }
                 }
                 RecordingDiagnostics.log(RecordingDiagnostics.cfgLine(mine))
             }
@@ -111,21 +122,13 @@ class AudioPcmRecorder(
     fun start(): Boolean {
         val channelConfig = AudioFormat.CHANNEL_IN_MONO
         val encoding = AudioFormat.ENCODING_PCM_16BIT
-        var minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
-        if (minBuf <= 0 && sampleRate != 16_000) {
-            // Device refused the requested rate entirely; creation below
-            // retries at 16 kHz, so size the buffer for that instead.
-            minBuf = AudioRecord.getMinBufferSize(16_000, channelConfig, encoding)
-        }
-        if (minBuf <= 0) return false
-        val bufferBytes = (minBuf * 2).coerceAtLeast(sampleRate / 5 * 2) // >= ~200ms
 
         val rec1 = createAudioRecord(
-            primarySource, sampleRate, channelConfig, encoding, bufferBytes, isPrimary = true
+            primarySource, sampleRate, channelConfig, encoding, isPrimary = true
         ) ?: return false
         val rec2 = secondarySource?.let { src ->
             createAudioRecord(
-                src, sampleRate, channelConfig, encoding, bufferBytes, isPrimary = false
+                src, actualSampleRate, channelConfig, encoding, isPrimary = false
             )
         }
         if (secondarySource != null && rec2 == null) {
@@ -137,6 +140,8 @@ class AudioPcmRecorder(
         }
         primaryRecord = rec1
         secondaryRecord = rec2
+        val shortsCount = (AudioRecord.getMinBufferSize(actualSampleRate, channelConfig, encoding)
+            .coerceAtLeast(actualSampleRate / 5 * 2) / 2).coerceAtLeast(512)
 
         // NidaaRec diagnostics (v1.4.0): START/HW/FX/CFG at capture start.
         // Effects are gated on the platform's own active recording
@@ -194,17 +199,21 @@ class AudioPcmRecorder(
 
         val thread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-            val shortsCount = (bufferBytes / 2).coerceAtLeast(512)
             val buf1 = ShortArray(shortsCount)
             val buf2 = if (rec2 != null) ShortArray(shortsCount) else null
             val outBytes = ByteArray(shortsCount * 2)
             var totalDataBytes = 0L
 
-            // Simple 1-pole high-pass filter (~120 Hz) + smooth AGC state
+            // Simple 1-pole high-pass filter (~120 Hz) computed from the negotiated rate.
             var prevIn = 0f
             var prevOut = 0f
-            val hpAlpha = (1f / (1f + (2f * Math.PI.toFloat() * 120f / sampleRate)))
+            val effectiveRate = actualSampleRate.coerceAtLeast(8_000)
+            val hpAlpha = (1f / (1f + (2f * Math.PI.toFloat() * 120f / effectiveRate)))
             var agcGain = 1.0f
+            val applyBoost = enableAgc || acousticMakeupGain
+            val maxGain = if (enableAgc) 4.4f else 3.2f
+            val minGain = if (enableAgc) 0.65f else 0.70f
+            val targetRms = if (enableAgc) 3900f else 3400f
 
             // NidaaRec LVL/ENV/CFG(+2s) bookkeeping for this capture.
             val startedAt = SystemClock.elapsedRealtime()
@@ -223,10 +232,14 @@ class AudioPcmRecorder(
                     val read2 = if (rec2 != null && buf2 != null) {
                         rec2.read(buf2, 0, shortsCount)
                     } else 0
-                    val count = if (read1 > 0) read1 else 0
+                    val valid1 = if (read1 > 0) read1 else 0
+                    val valid2 = if (read2 > 0) read2 else 0
+                    val count = maxOf(valid1, valid2)
                     if (count <= 0) {
-                        if (read1 == AudioRecord.ERROR_INVALID_OPERATION ||
-                            read1 == AudioRecord.ERROR_BAD_VALUE
+                        if ((read1 == AudioRecord.ERROR_INVALID_OPERATION ||
+                                read1 == AudioRecord.ERROR_BAD_VALUE) &&
+                            (rec2 == null || read2 == AudioRecord.ERROR_INVALID_OPERATION ||
+                                read2 == AudioRecord.ERROR_BAD_VALUE)
                         ) break
                         continue
                     }
@@ -235,13 +248,12 @@ class AudioPcmRecorder(
                     var framePeak = 0
                     var framePrimaryPeak = 0
                     for (i in 0 until count) {
-                        val s1 = buf1[i].toInt()
+                        val s1 = if (i < valid1) buf1[i].toInt() else 0
                         val a1 = abs(s1)
                         if (a1 > framePrimaryPeak) framePrimaryPeak = a1
-                        val mixed = if (buf2 != null && i < read2) {
-                            // Dual-track mix: keep both sides audible cleanly
-                            ((s1 * 0.9f) + (buf2[i].toInt() * 0.9f)).toInt()
-                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        val mixed = if (buf2 != null) {
+                            val s2 = if (i < valid2) buf2[i].toInt() else 0
+                            mixDualTrackSample(s1, s2)
                         } else s1
                         buf1[i] = mixed.toShort()
                         winSumSq += mixed.toDouble() * mixed.toDouble()
@@ -251,10 +263,6 @@ class AudioPcmRecorder(
                             zeroRunSamples.incrementAndGet()
                         } else {
                             zeroRunSamples.set(0L)
-                        }
-                        if (abs(mixed) >= 32760) {
-                            winClipped++
-                            totalClipped.incrementAndGet()
                         }
                         if (abs(mixed) > winPeak) winPeak = abs(mixed)
                         val a = abs(mixed)
@@ -266,39 +274,36 @@ class AudioPcmRecorder(
                     val rms = sqrt(sumSq / count).toFloat()
                     liveLevel = (rms / 6000f).coerceIn(0f, 1f)
 
-                    if (enableAgc) {
-                        // Gentle adaptive boost for quiet remote voices via speakerphone
-                        val targetRms = 4200f
-                        val desiredGain = if (rms > 120f) {
-                            (targetRms / rms).coerceIn(0.85f, 4.8f)
-                        } else {
-                            // Do not amplify dead room hiss
-                            agcGain * 0.92f
-                        }
-                        val coeff = if (desiredGain < agcGain) 0.35f else 0.08f
-                        agcGain = (agcGain + (desiredGain - agcGain) * coeff).coerceIn(0.85f, 4.8f)
+                    if (applyBoost) {
+                        val desiredGain = computeTargetGain(
+                            rms = rms,
+                            peak = framePeak,
+                            currentGain = agcGain,
+                            targetRms = targetRms,
+                            minGain = minGain,
+                            maxGain = maxGain
+                        )
+                        // Fast attack prevents clipping on sudden loud near-end syllables;
+                        // slow release keeps quiet far-end speakerphone speech natural.
+                        val coeff = if (desiredGain < agcGain) 0.45f else 0.06f
+                        agcGain = (agcGain + (desiredGain - agcGain) * coeff).coerceIn(minGain, maxGain)
                     }
 
                     var outIdx = 0
                     for (i in 0 until count) {
                         var sample = buf1[i].toFloat()
-                        if (enableAgc) {
-                            // High-pass filter strips low rumble / handling noise
+                        if (applyBoost) {
                             val hp = hpAlpha * (prevOut + sample - prevIn)
                             prevIn = sample
                             prevOut = hp
-                            sample = hp * agcGain
-                            // Soft knee limiter avoids harsh clipping on near-field speech
-                            val maxVal = 30000f
-                            val absVal = abs(sample)
-                            if (absVal > maxVal) {
-                                val sign = if (sample >= 0f) 1f else -1f
-                                val excess = absVal - maxVal
-                                sample = sign * (maxVal + excess / (1f + excess / 8000f))
-                            }
+                            sample = softLimitSample(hp * agcGain)
                         }
                         val finalShort = sample.toInt()
                             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        if (abs(finalShort) >= 32760) {
+                            winClipped++
+                            totalClipped.incrementAndGet()
+                        }
                         outBytes[outIdx++] = (finalShort and 0xFF).toByte()
                         outBytes[outIdx++] = ((finalShort shr 8) and 0xFF).toByte()
                     }
@@ -374,29 +379,37 @@ class AudioPcmRecorder(
     }
 
     /**
-     * Creates and disables only the platform effects that the active
-     * recording configuration itself lists for our session (v1.4.0). When
-     * the HAL reports effects=[] nothing is created and the FX line records
-     * that evidence instead of claiming processing was switched off.
+     * Disables platform AEC/NS/AGC audio effects that cancel the remote
+     * caller's voice played through the loudspeaker as "echo". Uses the
+     * active recording configuration list when populated; on MediaTek HALs
+     * where `effects=[]` is reported before DSP effects bind, also attempts
+     * to disable available AEC/NS/AGC directly on our session in production.
      */
-    private fun applyConfigEffects(rec: AudioRecord) {
+    private fun applyConfigEffects(rec: AudioRecord, overrideTypes: List<java.util.UUID>? = null) {
         val sessionId = rec.audioSessionId
-        val listedTypes = runCatching {
+        val listedTypes = overrideTypes ?: runCatching {
             rec.activeRecordingConfiguration?.effects?.map { it.type } ?: emptyList()
         }.getOrDefault(emptyList())
+        val probeDirectly = listedTypes.isEmpty() && profileLabel.startsWith("prod-")
         val details = ArrayList<String>()
         if (sessionId > 0) {
-            if (AudioEffect.EFFECT_TYPE_AEC in listedTypes) {
+            if (AudioEffect.EFFECT_TYPE_AEC in listedTypes ||
+                (probeDirectly && runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false))
+            ) {
                 details.add(disableOneEffect("AEC", sessionId) { sid ->
                     runCatching { AcousticEchoCanceler.create(sid) }.getOrNull()
                 })
             }
-            if (AudioEffect.EFFECT_TYPE_NS in listedTypes) {
+            if (AudioEffect.EFFECT_TYPE_NS in listedTypes ||
+                (probeDirectly && runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false))
+            ) {
                 details.add(disableOneEffect("NS", sessionId) { sid ->
                     runCatching { NoiseSuppressor.create(sid) }.getOrNull()
                 })
             }
-            if (AudioEffect.EFFECT_TYPE_AGC in listedTypes) {
+            if (AudioEffect.EFFECT_TYPE_AGC in listedTypes ||
+                (probeDirectly && runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false))
+            ) {
                 details.add(disableOneEffect("AGC", sessionId) { sid ->
                     runCatching { AutomaticGainControl.create(sid) }.getOrNull()
                 })
@@ -406,7 +419,7 @@ class AudioPcmRecorder(
             "FX aecAvail=${runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)} " +
                 "nsAvail=${runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)} " +
                 "agcAvail=${runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false)} " +
-                "effects=${RecordingDiagnostics.effectNames(listedTypes)} " +
+                "effects=${RecordingDiagnostics.effectNames(listedTypes)} probeDirect=$probeDirectly " +
                 "created=${details.size} setEnabledResults=[${details.joinToString(";")}] " +
                 "disabledCount=${callEffects.size} session=$sessionId"
         )
@@ -431,9 +444,9 @@ class AudioPcmRecorder(
     }
 
     /**
-     * Opens one AudioRecord, trying the requested rate first and 16 kHz as
-     * the only fallback, then registers the configuration callback and
-     * starts recording. Returns null when every attempt fails.
+     * Opens one AudioRecord trying [requestedRate], 16 kHz (wideband voice),
+     * then 8 kHz (narrowband GSM fallback), computing the buffer size cleanly
+     * for each attempted rate. Returns null when every attempt fails.
      */
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(
@@ -441,15 +454,13 @@ class AudioPcmRecorder(
         requestedRate: Int,
         channelConfig: Int,
         encoding: Int,
-        bufferBytes: Int,
         isPrimary: Boolean
     ): AudioRecord? {
-        val rates = if (requestedRate == 16_000) {
-            listOf(16_000)
-        } else {
-            listOf(requestedRate, 16_000)
-        }
+        val rates = listOf(requestedRate, 16_000, 8_000).distinct()
         for (rate in rates) {
+            val minBuf = AudioRecord.getMinBufferSize(rate, channelConfig, encoding)
+            if (minBuf <= 0) continue
+            val bufferBytes = (minBuf * 2).coerceAtLeast(rate / 5 * 2) // >= ~200ms
             try {
                 val rec = AudioRecord(source, rate, channelConfig, encoding, bufferBytes)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
@@ -501,6 +512,58 @@ class AudioPcmRecorder(
     }
 
     companion object {
+        internal const val LIMITER_KNEE = 24_000f
+        internal const val LIMITER_CEILING = 30_000f
+        internal const val DUAL_MIX_WEIGHT = 0.70f
+
+        /**
+         * Asymptotic soft-knee limiter guaranteeing output stays strictly below
+         * [ceiling] (< 32767 to leave AAC-LC inter-sample headroom) with continuous
+         * slope = 1.0 at [knee].
+         */
+        internal fun softLimitSample(
+            sample: Float,
+            knee: Float = LIMITER_KNEE,
+            ceiling: Float = LIMITER_CEILING
+        ): Float {
+            val absVal = abs(sample)
+            if (absVal <= knee) return sample
+            val headroom = (ceiling - knee).coerceAtLeast(1f)
+            val excess = absVal - knee
+            val limited = knee + headroom * excess / (excess + headroom)
+            return if (sample >= 0f) limited else -limited
+        }
+
+        /**
+         * Dual-track sum with ~3.1 dB per-track headroom passed through the
+         * asymptotic limiter so simultaneous local + remote peaks stay clean.
+         */
+        internal fun mixDualTrackSample(primary: Int, secondary: Int): Int {
+            val sum = primary * DUAL_MIX_WEIGHT + secondary * DUAL_MIX_WEIGHT
+            return softLimitSample(sum).toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        }
+
+        /**
+         * Peak-aware target gain: lifts quiet far-end speakerphone voice while
+         * ducking cleanly on loud near-end plosives so speech never clips.
+         */
+        internal fun computeTargetGain(
+            rms: Float,
+            peak: Int,
+            currentGain: Float,
+            targetRms: Float,
+            minGain: Float,
+            maxGain: Float
+        ): Float {
+            if (rms <= 140f) {
+                return (currentGain * 0.92f).coerceIn(minGain, maxGain)
+            }
+            val rmsTarget = (targetRms / rms).coerceIn(minGain, maxGain)
+            val peakCap = if (peak > 0) (LIMITER_KNEE / peak.toFloat()) else maxGain
+            return minOf(rmsTarget, peakCap).coerceIn(minGain, maxGain)
+        }
+
         private fun buildWavHeader(
             dataSize: Long,
             sampleRate: Int,

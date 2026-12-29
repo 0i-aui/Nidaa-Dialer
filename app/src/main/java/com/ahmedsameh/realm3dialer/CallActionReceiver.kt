@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Notification actions (answer / reject / end) routed to the exact target
- * [android.telecom.Call] identified by [CallNotification.EXTRA_CALL_ID].
+ * Notification actions (answer / reject / end / mute / speaker) routed to the
+ * exact target [android.telecom.Call] identified by [CallNotification.EXTRA_CALL_ID].
  * Not exported: only this app's own PendingIntents can reach it.
  */
 class CallActionReceiver : BroadcastReceiver() {
@@ -18,6 +18,8 @@ class CallActionReceiver : BroadcastReceiver() {
             CallNotification.ACTION_ANSWER -> CallSession.answer(target)
             CallNotification.ACTION_REJECT,
             CallNotification.ACTION_END -> CallSession.rejectOrEnd(target)
+            CallNotification.ACTION_TOGGLE_MUTE -> CallSession.toggleMute()
+            CallNotification.ACTION_TOGGLE_SPEAKER -> CallSession.toggleSpeaker()
         }
     }
 }

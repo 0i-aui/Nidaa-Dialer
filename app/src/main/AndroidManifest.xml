@@ -25,9 +25,16 @@
     <!-- Only ever taken as PROXIMITY_SCREEN_OFF_WAKE_LOCK when the
          keep-screen-on toggle is off; see ProximityController. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Crisp tactile ratchet pulses during analog rotary dial drag/return. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Optional biometric/device-credential lock on saved recordings. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <!-- Deliberately NOT requested: INTERNET, location, storage, SMS. -->
+    <!-- Built-in Messages tab: read-only inbox sync and user-initiated SMS
+         replies. Requested at runtime only when opening Messages or sending;
+         never uploads messages (no INTERNET permission). -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Deliberately NOT requested: INTERNET, location, storage. -->
 
     <uses-feature
         android:name="android.hardware.telephony"
@@ -41,6 +48,8 @@
     <application
         android:name=".DialerApplication"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -103,6 +112,7 @@
         <service
             android:name=".DialerInCallService"
             android:exported="true"
+            android:foregroundServiceType="phoneCall"
             android:label="@string/incall_service_label"
             android:permission="android.permission.BIND_INCALL_SERVICE">
             <intent-filter>

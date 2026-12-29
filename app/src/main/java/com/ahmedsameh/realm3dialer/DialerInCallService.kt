@@ -41,6 +41,14 @@ class DialerInCallService : InCallService() {
         super.onCallAdded(call)
         CallSession.attachService(this)
         CallSession.onCallAdded(call)
+        val isRinging = call.state == Call.STATE_RINGING
+        val isLocked = getSystemService(android.app.KeyguardManager::class.java)
+            ?.isKeyguardLocked == true
+        val headsUpOnly = DialPrefs(this).incomingHeadsUpOnly
+        if (!CallDisplayPolicy.shouldLaunchFullScreen(isRinging, headsUpOnly, isLocked)) {
+            CallSession.logDiagnostic("incoming call shown as heads-up banner (gaming mode)")
+            return
+        }
         val intent = Intent(this, InCallActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }

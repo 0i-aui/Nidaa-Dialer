@@ -431,6 +431,7 @@ class RecordingLabActivity : Activity() {
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "audio/wav"
                             putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = android.content.ClipData.newRawUri(file.name, uri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         startActivity(Intent.createChooser(intent, "مشاركة تسجيل Lab"))

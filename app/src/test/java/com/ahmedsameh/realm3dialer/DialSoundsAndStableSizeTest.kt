@@ -154,4 +154,16 @@ class DialSoundsAndStableSizeTest {
         assertEquals("1", legacy?.get("dial_style"))
         assertNull(legacy?.get("dial_sounds_enabled"))
     }
+
+    @Test
+    fun contactsCubeStylePreferenceRoundTripsThroughBackup() {
+        val exported = SettingsBackup.serialize(
+            mapOf("dial_style" to "1", "contacts_cube_style" to "true")
+        )
+        val parsed = SettingsBackup.parse(exported)
+        assertEquals("1", parsed?.get("dial_style"))
+        assertEquals("true", parsed?.get("contacts_cube_style"))
+        val legacy = SettingsBackup.parse("NIDAA_BACKUP_V1\ndial_style=0\n")
+        assertNull(legacy?.get("contacts_cube_style"))
+    }
 }
