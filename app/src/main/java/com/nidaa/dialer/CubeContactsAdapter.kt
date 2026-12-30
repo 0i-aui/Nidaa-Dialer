@@ -77,7 +77,7 @@ class CubePrismRowView(context: Context) : FrameLayout(context) {
 
     override fun dispatchDraw(canvas: Canvas) {
         val child = if (childCount > 0) getChildAt(0) else null
-        if (child == null || child.height <= 0 || width <= 0 || height <= 0) {
+        if (child == null || child.width <= 0 || child.height <= 0 || width <= 0 || height <= 0) {
             super.dispatchDraw(canvas)
             return
         }
@@ -269,6 +269,10 @@ class CubeContactsAdapter(
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
                 gravity = Gravity.CENTER_VERTICAL
+                // Cache the flat face bar in a hardware layer so drawing the front
+                // and adjacent cube faces through Camera perspective matrices is a
+                // clean single GPU blit per face (prevents Mali/HWUI flicker).
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(
                     UiKit.dp(context, 6),
                     UiKit.dp(context, 4),
@@ -409,8 +413,7 @@ class CubeContactsAdapter(
             if (prismRow.height > 0 && list.height > 0) {
                 prismRow.updateTiltForViewport(list)
             } else {
-                prismRow.tiltDeg = 0f
-                prismRow.post { prismRow.updateTiltForViewport(list) }
+                prismRow.postOnAnimation { prismRow.updateTiltForViewport(list) }
             }
         }
         return prismRow

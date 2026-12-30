@@ -51,6 +51,35 @@ class DialSoundsAndStableSizeTest {
     }
 
     @Test
+    fun analogDiscSizeIsConstantAndLargerThanClassicReservedZone() {
+        val analogChrome = 90.0 + 16.0 + 52.0 + DialpadFit.suggestionsZoneHeightDp(analog = true) + 54.0 + 60.0 + 80.0
+        val classicChrome = 90.0 + 16.0 + 64.0 + DialpadFit.suggestionsZoneHeightDp(analog = false) + 54.0 + 60.0 + 80.0
+        assertEquals(DialpadFit.ANALOG_SUGGESTIONS_ZONE_DP, DialpadFit.suggestionsZoneHeightDp(analog = true), 0.001)
+        assertEquals(DialpadFit.SUGGESTIONS_ZONE_DP, DialpadFit.suggestionsZoneHeightDp(analog = false), 0.001)
+        assertTrue(DialpadFit.ANALOG_SUGGESTIONS_ZONE_DP < DialpadFit.SUGGESTIONS_ZONE_DP)
+
+        val states = listOf(
+            Triple(false, false, false),
+            Triple(true, false, false),
+            Triple(false, true, false),
+            Triple(true, true, false),
+            Triple(false, false, true)
+        )
+        val analogSizes = states.map {
+            DialpadFit.discSizeDp(
+                availableWidthDp = 356.0,
+                availableHeightDp = DialpadFit.remainingForKeysDp(720.0, analogChrome)
+            )
+        }
+        assertEquals(1, analogSizes.toSet().size)
+        val classicHeightSize = DialpadFit.discSizeDp(
+            availableWidthDp = 356.0,
+            availableHeightDp = DialpadFit.remainingForKeysDp(720.0, classicChrome)
+        )
+        assertTrue(analogSizes.first() >= classicHeightSize)
+    }
+
+    @Test
     fun stableSizeStillClampsToPermittedBounds() {
         assertEquals(
             DialpadFit.MIN_DISC_DP,

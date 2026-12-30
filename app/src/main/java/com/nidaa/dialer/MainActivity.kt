@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var dialpadMatchPill: LinearLayout
     private lateinit var dialpadMatchText: TextView
     private lateinit var dialpadSaveContactPill: LinearLayout
+    private lateinit var dialpadSaveContactText: TextView
     private lateinit var clipboardPill: LinearLayout
     private lateinit var clipboardPillText: TextView
     private var clipboardCandidate: String? = null
@@ -817,7 +818,19 @@ class MainActivity : Activity() {
 
     private fun shrinkTitle(scrollY: Int) {
         val fraction = (scrollY / dp(100).toFloat()).coerceIn(0f, 1f)
-        titleText.textSize = 30f - 8f * fraction
+        // GPU-only scale avoids mutating headerContainer height mid-scroll
+        // (changing textSize caused a relayout feedback loop / shaking).
+        val scale = 1f - 0.14f * fraction
+        if (titleText.width > 0) {
+            titleText.pivotX = if (titleText.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+                titleText.width.toFloat()
+            } else {
+                0f
+            }
+            titleText.pivotY = titleText.height / 2f
+        }
+        titleText.scaleX = scale
+        titleText.scaleY = scale
         headerDivider.alpha = fraction
     }
 
@@ -1082,12 +1095,15 @@ class MainActivity : Activity() {
             },
             LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(6) }
         )
-        dialpadSaveContactPill.addView(TextView(this).apply {
+        dialpadSaveContactText = TextView(this).apply {
             text = "إضافة لجهات الاتصال"
             textSize = 13f
             typeface = UiKit.arabic(this@MainActivity, bold = true)
             setTextColor(color(R.color.accent))
-        })
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        dialpadSaveContactPill.addView(dialpadSaveContactText)
         pillsZone.addView(
             dialpadSaveContactPill,
             LinearLayout.LayoutParams(
@@ -1555,35 +1571,107 @@ class MainActivity : Activity() {
     }
 
     /**
-     * In Analog rotary mode, collapse the empty suggestions strip so the rotary
-     * wheel gets the full screen width/height instead of looking tiny beneath
-     * a 112dp blank void. Classic mode keeps the fixed reserved height.
+     * Keeps the suggestions strip at a strictly fixed height in BOTH modes so
+     * typing or deleting digits never resizes the keypad or rotary wheel.
+     * Analog mode uses a compact fixed 56dp single horizontal row so the
+     * rotary wheel stays large and completely steady across 0, 1, or 2 pills.
      */
     private fun updateDialpadPillsZoneLayout() {
         if (!::dialpadPillsZone.isInitialized) return
         val analog = prefs.dialStyleAnalog
-        val anyVisible = (::clipboardPill.isInitialized && clipboardPill.visibility == View.VISIBLE) ||
-            (::dialpadMatchPill.isInitialized && dialpadMatchPill.visibility == View.VISIBLE) ||
-            (::dialpadSaveContactPill.isInitialized && dialpadSaveContactPill.visibility == View.VISIBLE)
-        val lp = dialpadPillsZone.layoutParams as? LinearLayout.LayoutParams ?: return
-        if (analog) {
-            val targetH = ViewGroup.LayoutParams.WRAP_CONTENT
-            val targetVis = if (anyVisible) View.VISIBLE else View.GONE
-            if (lp.height != targetH) {
-                lp.height = targetH
-                dialpadPillsZone.layoutParams = lp
+        val clipVisible = ::clipboardPill.isInitialized && clipboardPill.visibility == View.VISIBLE
+        val matchVisible = ::dialpadMatchPill.isInitialized && dialpadMatchPill.visibility == View.VISIBLE
+        val saveVisible = ::dialpadSaveContactPill.isInitialized && dialpadSaveContactPill.visibility == View.VISIBLE
+
+        val targetOrientation = if (analog) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        val targetGravity = if (analog) Gravity.CENTER else Gravity.TOP
+        val targetH = dp(DialpadFit.suggestionsZoneHeightDp(analog).toInt())
+        val padH = if (analog) dp(10) else 0
+
+        if (dialpadPillsZone.orientation != targetOrientation) {
+            dialpadPillsZone.orientation = targetOrientation
+        }
+        if (dialpadPillsZone.layoutDirection != View.LAYOUT_DIRECTION_RTL) {
+            dialpadPillsZone.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        dialpadPillsZone.gravity = targetGravity
+        if (dialpadPillsZone.paddingLeft != padH || dialpadPillsZone.paddingRight != padH) {
+            dialpadPillsZone.setPadding(padH, 0, padH, 0)
+        }
+        val zoneLp = dialpadPillsZone.layoutParams as? LinearLayout.LayoutParams
+        if (zoneLp != null && zoneLp.height != targetH) {
+            zoneLp.height = targetH
+            dialpadPillsZone.layoutParams = zoneLp
+        }
+        if (dialpadPillsZone.visibility != View.VISIBLE) {
+            dialpadPillsZone.visibility = View.VISIBLE
+        }
+
+        if (::clipboardPill.isInitialized) {
+            val lp = clipboardPill.layoutParams as? LinearLayout.LayoutParams
+            val wantTop = if (analog) 0 else dp(2)
+            val wantBottom = if (analog) 0 else dp(6)
+            if (lp != null && (lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != dp(48) ||
+                    lp.topMargin != wantTop || lp.bottomMargin != wantBottom || lp.weight != 0f)
+            ) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = dp(48)
+                lp.weight = 0f
+                lp.topMargin = wantTop
+                lp.bottomMargin = wantBottom
+                clipboardPill.layoutParams = lp
             }
-            if (dialpadPillsZone.visibility != targetVis) {
-                dialpadPillsZone.visibility = targetVis
+        }
+
+        if (::dialpadMatchPill.isInitialized) {
+            val lp = dialpadMatchPill.layoutParams as? LinearLayout.LayoutParams
+            val bothVisible = analog && matchVisible && saveVisible && !clipVisible
+            val wantW = if (bothVisible) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
+            val wantWeight = if (bothVisible) 1f else 0f
+            val wantEnd = if (bothVisible) dp(8) else 0
+            val wantTop = if (analog) 0 else dp(2)
+            val wantBottom = if (analog) 0 else dp(4)
+            val wantGrav = if (analog) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+            if (lp != null && (lp.width != wantW || lp.height != dp(48) || lp.weight != wantWeight ||
+                    lp.marginEnd != wantEnd || lp.topMargin != wantTop ||
+                    lp.bottomMargin != wantBottom || lp.gravity != wantGrav)
+            ) {
+                lp.width = wantW
+                lp.height = dp(48)
+                lp.weight = wantWeight
+                lp.marginEnd = wantEnd
+                lp.topMargin = wantTop
+                lp.bottomMargin = wantBottom
+                lp.gravity = wantGrav
+                dialpadMatchPill.layoutParams = lp
             }
-        } else {
-            val targetH = dp(DialpadFit.SUGGESTIONS_ZONE_DP.toInt())
-            if (lp.height != targetH) {
-                lp.height = targetH
-                dialpadPillsZone.layoutParams = lp
+        }
+
+        if (::dialpadSaveContactPill.isInitialized) {
+            val lp = dialpadSaveContactPill.layoutParams as? LinearLayout.LayoutParams
+            val compactLabel = analog && matchVisible && saveVisible && !clipVisible
+            val wantLabel = if (compactLabel) "إضافة" else "إضافة لجهات الاتصال"
+            if (::dialpadSaveContactText.isInitialized && dialpadSaveContactText.text.toString() != wantLabel) {
+                dialpadSaveContactText.text = wantLabel
             }
-            if (dialpadPillsZone.visibility != View.VISIBLE) {
-                dialpadPillsZone.visibility = View.VISIBLE
+            val wantPadH = if (compactLabel) dp(12) else dp(16)
+            if (dialpadSaveContactPill.paddingLeft != wantPadH || dialpadSaveContactPill.paddingRight != wantPadH) {
+                dialpadSaveContactPill.setPadding(wantPadH, dp(6), wantPadH, dp(6))
+            }
+            val wantTop = if (analog) 0 else dp(2)
+            val wantBottom = if (analog) 0 else dp(6)
+            val wantGrav = if (analog) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+            if (lp != null && (lp.width != ViewGroup.LayoutParams.WRAP_CONTENT || lp.height != dp(48) ||
+                    lp.topMargin != wantTop || lp.bottomMargin != wantBottom ||
+                    lp.gravity != wantGrav || lp.weight != 0f)
+            ) {
+                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                lp.height = dp(48)
+                lp.weight = 0f
+                lp.topMargin = wantTop
+                lp.bottomMargin = wantBottom
+                lp.gravity = wantGrav
+                dialpadSaveContactPill.layoutParams = lp
             }
         }
     }
@@ -3834,9 +3922,19 @@ class MainActivity : Activity() {
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(color(R.color.surface))
             clipChildren = true
             clipToPadding = true
-            setPadding(dp(16), dp(10), dp(16), dp(4))
+            setPadding(0, 0, 0, 0)
+        }
+        val contactsTopBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(color(R.color.surface))
+            elevation = dp(3).toFloat()
+            clipChildren = true
+            clipToPadding = true
+            setPadding(dp(16), dp(10), dp(16), dp(6))
         }
 
         // Rounded search bar with leading icon & clear button
@@ -3900,12 +3998,12 @@ class MainActivity : Activity() {
             }
         }
         searchBox.addView(contactsClearButton, LinearLayout.LayoutParams(dp(48), dp(48)))
-        column.addView(
+        contactsTopBar.addView(
             searchBox,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         )
 
         // Source filter chips: All / Favorites / Google / device-local / SIM / other
@@ -3996,7 +4094,7 @@ class MainActivity : Activity() {
             )
         }
         refreshContactSourceChips()
-        column.addView(
+        contactsTopBar.addView(
             HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
                 layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -4005,7 +4103,20 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            )
+        )
+        column.addView(
+            contactsTopBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        column.addView(
+            View(this).apply {
+                setBackgroundColor(color(R.color.stroke_subtle))
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
         )
 
         val emptyData = buildEmptyState(R.drawable.ic_tab_contacts)
@@ -4024,9 +4135,19 @@ class MainActivity : Activity() {
         )
         contactsList = ListView(this).apply {
             divider = null
-            clipToPadding = false
-            setPadding(0, dp(2), 0, dp(84))
+            clipChildren = true
+            clipToPadding = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setBackgroundColor(color(R.color.surface))
+            setPadding(dp(16), dp(4), dp(16), 0)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
+            addFooterView(
+                View(this@MainActivity).apply {
+                    layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(88))
+                },
+                null,
+                false
+            )
             adapter = contactsAdapter
         }
         collapsing(contactsList)
@@ -4052,13 +4173,24 @@ class MainActivity : Activity() {
         contactsCubeList = ListView(this).apply {
             divider = null
             dividerHeight = 0
-            clipToPadding = false
+            clipToPadding = true
             clipChildren = true
             overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
-            setPadding(0, dp(8), 0, dp(92))
+            setBackgroundColor(color(R.color.surface))
+            setPadding(dp(4), dp(6), dp(4), 0)
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            addFooterView(
+                View(this@MainActivity).apply {
+                    layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96))
+                },
+                null,
+                false
+            )
             adapter = contactsCubeAdapter
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                contactsCubeAdapter.refreshVisibleTilts(this)
+            }
             setOnScrollListener(object : AbsListView.OnScrollListener {
                 override fun onScroll(
                     view: AbsListView?,
@@ -4103,6 +4235,7 @@ class MainActivity : Activity() {
 
         contactsCubeContainer = FrameLayout(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setBackgroundColor(color(R.color.surface))
             clipChildren = true
             clipToPadding = true
             outlineProvider = android.view.ViewOutlineProvider.BOUNDS

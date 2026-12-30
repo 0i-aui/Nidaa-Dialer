@@ -139,11 +139,15 @@ object DialpadFit {
     const val MAX_DISC_DP = 360.0
     const val EXTRA_ROW_DP = 62.0
     const val SUGGESTIONS_ZONE_DP = 112.0
+    const val ANALOG_SUGGESTIONS_ZONE_DP = 56.0
     const val PANEL_HORIZONTAL_PADDING_DP = 36.0
     const val PLATE_PAD_DP = 4.0
     const val ORBIT_FRACTION = 0.74
     const val HOLE_DIAMETER_FRACTION_OF_SPACING = 0.80
     const val TOUCH_HIT_FACTOR = 1.6
+
+    fun suggestionsZoneHeightDp(analog: Boolean): Double =
+        if (analog) ANALOG_SUGGESTIONS_ZONE_DP else SUGGESTIONS_ZONE_DP
 
     fun discSizeDp(availableWidthDp: Double, availableHeightDp: Double): Double {
         val byHeight = availableHeightDp - EXTRA_ROW_DP
